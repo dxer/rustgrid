@@ -52,6 +52,46 @@ const BRIDGE_SOURCE: &str = include_str!("../bridge/Bridge.java");
 /// is detected instead of failing later in a confusing way.
 const PROTOCOL_VERSION: u64 = 3;
 
+/// Where the bridge's stderr goes, so a JVM/driver native crash leaves a trace instead of
+/// vanishing into `Stdio::null()`. The file is rotated at roughly this size.
+const BRIDGE_LOG_LIMIT: u64 = 2 * 1024 * 1024;
+
+/// The bridge's stderr log, next to the cached `Bridge.java`.
+fn bridge_log_path() -> Result<PathBuf> {
+    let dir = directories::ProjectDirs::from("", "", "rustgrid")
+        .ok_or_else(|| Error::Connection("no cache directory is available".to_string()))?
+        .cache_dir()
+        .join("jdbc-bridge");
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| Error::Connection(format!("cannot create {}: {error}", dir.display())))?;
+    Ok(dir.join("bridge.log"))
+}
+
+/// Append `line` to the bridge log, rotating the file once it passes [`BRIDGE_LOG_LIMIT`].
+/// Best effort: a log that cannot be written must not stop the bridge from starting.
+fn append_bridge_log(line: &str) {
+    let Ok(path) = bridge_log_path() else { return };
+    if let Ok(meta) = std::fs::metadata(&path)
+        && meta.len() > BRIDGE_LOG_LIMIT
+        && let Err(error) = std::fs::remove_file(&path)
+    {
+        tracing::warn!(?error, "cannot rotate the JDBC bridge log");
+    }
+    let mut file = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(?error, "cannot open the JDBC bridge log");
+            return;
+        }
+    };
+    let _ = file.write_all(line.as_bytes());
+    let _ = file.write_all(b"\n");
+}
+
 /// One decoded cell.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cell {
@@ -141,7 +181,7 @@ impl Bridge {
             .arg(&source)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| {
                 Error::Connection(format!(
@@ -153,6 +193,9 @@ impl Bridge {
 
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        if let Some(stderr) = child.stderr.take() {
+            spawn_stderr_logger(stderr);
+        }
 
         let routes: Arc<Mutex<HashMap<u64, Sender<String>>>> = Arc::new(Mutex::new(HashMap::new()));
         spawn_reader(stdout, routes.clone());
@@ -401,6 +444,21 @@ fn java_executable() -> PathBuf {
         }
     }
     PathBuf::from("java")
+}
+
+/// Pump the child's stderr into the bridge log on its own thread, so a chatty driver cannot
+/// deadlock the bridge on a full pipe and a crash leaves a trace.
+fn spawn_stderr_logger(stderr: std::process::ChildStderr) {
+    let _ = std::thread::Builder::new()
+        .name("rg-jdbc-stderr".to_string())
+        .spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                append_bridge_log(&line);
+                tracing::warn!(target: "rustgrid_jdbc::bridge", "jdbc bridge: {line}");
+            }
+        });
 }
 
 /// Write the embedded source to the cache directory, rewriting it when the binary is newer.

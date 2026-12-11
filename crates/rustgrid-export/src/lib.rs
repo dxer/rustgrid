@@ -20,6 +20,11 @@ use rustgrid_core::CellValue;
 const XLSX_MAX_CELL_CHARS: usize = 32_767;
 /// Rows per `INSERT` statement in the SQL writer.
 const SQL_BATCH_ROWS: usize = 500;
+
+/// Rows after which an `.xlsx` export warns the user. rust_xlsxwriter buffers the whole
+/// workbook in memory until `save`, so a very large export can exhaust memory or take very long;
+/// the wizard's log names the risk while the export is still running.
+pub const XLSX_LARGE_ROW_THRESHOLD: usize = 100_000;
 /// Byte budget per `INSERT` statement, keeping it under the server's `max_allowed_packet`.
 const SQL_BATCH_BYTES: usize = 2 * 1024 * 1024;
 
@@ -365,6 +370,15 @@ enum Inner {
 }
 
 impl TableWriter {
+    /// Data rows buffered so far. Only `.xlsx` buffers in memory, so this is what the wizard
+    /// watches for its large-export warning; the streaming formats report 0.
+    pub fn buffered_rows(&self) -> usize {
+        match &self.inner {
+            Inner::Xlsx(sink) => sink.written_rows(),
+            _ => 0,
+        }
+    }
+
     /// Create the output file and write any header the format/options call for.
     pub fn create(
         path: &Path,
@@ -480,6 +494,8 @@ struct XlsxSink {
     workbook: Workbook,
     sheet: usize,
     next_row: u32,
+    /// Data rows written so far, for the large-export warning.
+    written: usize,
 }
 
 impl XlsxSink {
@@ -503,6 +519,7 @@ impl XlsxSink {
             workbook,
             sheet: 0,
             next_row,
+            written: 0,
         })
     }
 
@@ -514,7 +531,13 @@ impl XlsxSink {
             }
             self.next_row += 1;
         }
+        self.written += rows.len();
         Ok(())
+    }
+
+    /// Data rows buffered so far, so the wizard can warn about a large export.
+    fn written_rows(&self) -> usize {
+        self.written
     }
 
     fn finish(mut self) -> Result<()> {
@@ -921,6 +944,7 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
+    #[test]
     fn csv_without_headers() {
         let (path, text) = write(
             ExportFormat::Csv,

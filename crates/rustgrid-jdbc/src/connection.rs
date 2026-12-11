@@ -9,6 +9,7 @@
 //! the connection's 查询超时, and a timeout cancels the statement server-side instead of leaving it
 //! running.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -63,6 +64,9 @@ pub struct JdbcConnection {
     /// The database the session is currently switched to, so `USE` runs once per change rather
     /// than before every statement.
     database: Mutex<String>,
+    /// Column metadata per `(database, table)`, so paging a grid does not re-ask the bridge for
+    /// the same column list on every page. DDL that changes a table drops its entry.
+    column_cache: Mutex<HashMap<(String, String), Vec<ColumnInfo>>>,
     read_only: bool,
     query_timeout: Option<Duration>,
 }
@@ -129,6 +133,7 @@ impl JdbcConnection {
             conn,
             statement: Arc::new(Mutex::new(())),
             database: Mutex::new(database),
+            column_cache: Mutex::new(HashMap::new()),
             read_only: config.settings.read_only,
             query_timeout: config.settings.query_timeout.map(Duration::from_secs),
         };
@@ -260,6 +265,24 @@ impl JdbcConnection {
             .unwrap_or_else(|error| error.into_inner())
             .clone()
     }
+
+    /// Forget every cached column list. A statement run through the SQL editor can change any
+    /// table's shape (`ALTER TABLE`, a replacement view, ...), so the targeted invalidation in
+    /// `forget_columns` is not enough there.
+    fn clear_column_cache(&self) {
+        self.column_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+    }
+
+    /// Forget the cached columns of one table after a DDL change to it.
+    fn forget_columns(&self, database: &str, table: &str) {
+        self.column_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&(database.to_string(), table.to_string()));
+    }
 }
 
 fn value_of(cell: &Cell) -> CellValue {
@@ -373,6 +396,15 @@ impl Connection for JdbcConnection {
     }
 
     async fn columns(&self, database: &str, table: &str) -> Result<Vec<ColumnInfo>> {
+        let key = (database.to_string(), table.to_string());
+        if let Some(cached) = self
+            .column_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&key)
+        {
+            return Ok(cached.clone());
+        }
         let reply = self
             .call(
                 "meta",
@@ -380,7 +412,7 @@ impl Connection for JdbcConnection {
                 Some(METADATA_TIMEOUT),
             )
             .await?;
-        Ok(reply
+        let columns: Vec<ColumnInfo> = reply
             .rows
             .iter()
             .filter_map(|row| {
@@ -395,7 +427,12 @@ impl Connection for JdbcConnection {
                     comment: text_at(row, 5).unwrap_or_default(),
                 })
             })
-            .collect())
+            .collect();
+        self.column_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(key, columns.clone());
+        Ok(columns)
     }
 
     async fn fetch_page(
@@ -488,6 +525,8 @@ impl Connection for JdbcConnection {
     }
 
     async fn execute_query(&self, database: Option<&str>, sql: &str) -> Result<QueryResult> {
+        // Arbitrary SQL may redefine a table, so cached column metadata must not outlive it.
+        self.clear_column_cache();
         if let Some(database) = database {
             self.use_database(database).await?;
         }
@@ -548,7 +587,9 @@ impl Connection for JdbcConnection {
             "DROP TABLE {}",
             self.spec.table_ref(database, table)
         ))
-        .await
+        .await?;
+        self.forget_columns(database, table);
+        Ok(())
     }
 
     async fn empty_table(&self, database: &str, table: &str) -> Result<()> {
@@ -577,7 +618,10 @@ impl Connection for JdbcConnection {
             self.spec.table_ref(database, table),
             self.spec.quote_identifier(new_name)
         ))
-        .await
+        .await?;
+        self.forget_columns(database, table);
+        self.forget_columns(database, new_name);
+        Ok(())
     }
 
     /// A JDBC engine has no portable charset/collation/owner model; the dialog only asks for the

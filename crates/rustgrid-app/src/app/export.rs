@@ -15,8 +15,8 @@ use std::rc::Rc;
 use rfd::AsyncFileDialog;
 use rustgrid_core::{DriverDialect, ObjectKind, PageRequest, SortColumn};
 use rustgrid_export::{
-    ExportOptions, SqlDialect, TableWriter, TextDelimiter, WorkbookSheet, default_output_path,
-    write_workbook,
+    ExportOptions, SqlDialect, TableWriter, TextDelimiter, WorkbookSheet, XLSX_LARGE_ROW_THRESHOLD,
+    default_output_path, write_workbook,
 };
 
 use super::*;
@@ -1594,6 +1594,20 @@ impl AppView {
                             if let Err(write_error) = writer.write_rows(&rows) {
                                 error = Some(write_error.to_string());
                                 break;
+                            }
+                            // The `.xlsx` writer buffers the workbook in memory; warn once the
+                            // buffered rows pass the threshold instead of failing silently later.
+                            if format == ExportFormat::Xlsx
+                                && writer.buffered_rows() >= XLSX_LARGE_ROW_THRESHOLD
+                                && table_rows < XLSX_LARGE_ROW_THRESHOLD
+                            {
+                                let message = t!(
+                                    "export.log.xlsx_large",
+                                    name = name.clone(),
+                                    rows = writer.buffered_rows()
+                                )
+                                .to_string();
+                                let _ = this.update(cx, |app, cx| app.export_log(message, cx));
                             }
                             table_rows += fetched;
                             let _ = this.update(cx, |app, cx| {

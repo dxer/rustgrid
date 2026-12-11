@@ -54,6 +54,37 @@ env:
   UPX_VERSION: "5.3.0"
 
 jobs:
+  # One formatting + test pass for the whole release: the six platform builds below would
+  # otherwise repeat it. A stray unused import or a file left unformatted fails here, before
+  # six runners spend their time building.
+  verify:
+    name: Format and test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: verify
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev \
+            libfontconfig1-dev libfreetype6-dev \
+            libxcursor-dev \
+            pkg-config
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Test
+        run: cargo test --workspace
+
   # GitHub's release download URL only answers a redirect and that CDN target times out (504) from
   # the runners, while the asset API serves the same file directly, so the binaries are fetched
   # through `api.github.com/.../releases/assets/{id}`. One x64 job does it for every platform: the
@@ -94,7 +125,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }}
-    needs: fetch-upx
+    needs: [fetch-upx, verify]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
