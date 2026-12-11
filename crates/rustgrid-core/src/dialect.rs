@@ -21,6 +21,9 @@ pub enum DriverDialect {
     Oracle,
     /// ClickHouse (the SQL dialect of its HTTP interface).
     ClickHouse,
+    /// Apache Hive (HiveQL). Spark SQL 4.0+ is close enough to `Generic`; Hive's paging syntax is
+    /// different enough to need its own variant.
+    Hive,
     /// A dialect we have no specific data for yet.
     #[default]
     Generic,
@@ -31,7 +34,10 @@ impl DriverDialect {
     /// `[`/`]` for SQL Server, `"` for PostgreSQL/Oracle and the generic dialect.
     pub fn identifier_quote(self) -> (char, char) {
         match self {
-            DriverDialect::Mysql | DriverDialect::Sqlite | DriverDialect::ClickHouse => ('`', '`'),
+            DriverDialect::Mysql
+            | DriverDialect::Sqlite
+            | DriverDialect::ClickHouse
+            | DriverDialect::Hive => ('`', '`'),
             DriverDialect::SqlServer => ('[', ']'),
             DriverDialect::Postgres | DriverDialect::Oracle | DriverDialect::Generic => ('"', '"'),
         }
@@ -114,7 +120,9 @@ impl DriverDialect {
     /// syntax. Used by the grid's status line, so it matches the statement the driver ran.
     pub fn paging_clause(self, offset: u64, limit: u64) -> String {
         match self {
-            DriverDialect::Mysql => format!("LIMIT {offset},{limit}"),
+            // Hive takes MySQL's two-argument `LIMIT` (Hive 2.0+ honours the offset); it has no
+            // `OFFSET` keyword, so `LIMIT n OFFSET m` is a parse error there.
+            DriverDialect::Mysql | DriverDialect::Hive => format!("LIMIT {offset},{limit}"),
             DriverDialect::SqlServer | DriverDialect::Oracle => {
                 format!("OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY")
             }
@@ -138,6 +146,7 @@ impl DriverDialect {
             DriverDialect::Postgres => POSTGRES_FUNCTIONS,
             DriverDialect::Oracle => ORACLE_FUNCTIONS,
             DriverDialect::ClickHouse => CLICKHOUSE_FUNCTIONS,
+            DriverDialect::Hive => HIVE_FUNCTIONS,
             DriverDialect::Generic => &[],
         }
     }
@@ -946,6 +955,135 @@ const CLICKHOUSE_FUNCTIONS: &[&str] = &[
     "yesterday",
 ];
 
+/// Common HiveQL functions. Hive has no `JSON_EXTRACT`/`IFNULL` of MySQL and no `NOW()`; its own
+/// spellings (`get_json_object`, `nvl`, `unix_timestamp`) are listed instead.
+const HIVE_FUNCTIONS: &[&str] = &[
+    "abs",
+    "array",
+    "array_contains",
+    "array_join",
+    "array_max",
+    "array_min",
+    "array_sort",
+    "avg",
+    "base64",
+    "cast",
+    "ceil",
+    "coalesce",
+    "collect_list",
+    "collect_set",
+    "concat",
+    "concat_ws",
+    "count",
+    "current_date",
+    "current_timestamp",
+    "date_add",
+    "date_format",
+    "date_sub",
+    "datediff",
+    "day",
+    "dayofweek",
+    "dayofyear",
+    "decode",
+    "dense_rank",
+    "elt",
+    "encode",
+    "exp",
+    "explode",
+    "field",
+    "find_in_set",
+    "first_value",
+    "floor",
+    "format_number",
+    "from_unixtime",
+    "from_utc_timestamp",
+    "get_json_object",
+    "greatest",
+    "hex",
+    "hour",
+    "if",
+    "in_file",
+    "initcap",
+    "instr",
+    "isnotnull",
+    "isnull",
+    "json_tuple",
+    "lag",
+    "last_day",
+    "last_value",
+    "lcase",
+    "lead",
+    "least",
+    "length",
+    "locate",
+    "log",
+    "log10",
+    "log2",
+    "lower",
+    "lpad",
+    "ltrim",
+    "map",
+    "map_keys",
+    "map_values",
+    "max",
+    "md5",
+    "min",
+    "minute",
+    "month",
+    "named_struct",
+    "next_day",
+    "nth_value",
+    "ntile",
+    "nvl",
+    "parse_url",
+    "percent_rank",
+    "percentile",
+    "posexplode",
+    "pow",
+    "quarter",
+    "rand",
+    "rank",
+    "reflect",
+    "regexp_extract",
+    "regexp_replace",
+    "repeat",
+    "reverse",
+    "round",
+    "row_number",
+    "rpad",
+    "rtrim",
+    "second",
+    "sha1",
+    "sha2",
+    "sign",
+    "size",
+    "sort_array",
+    "space",
+    "split",
+    "sqrt",
+    "stack",
+    "stddev",
+    "str_to_map",
+    "struct",
+    "substr",
+    "substring",
+    "sum",
+    "to_date",
+    "to_unix_timestamp",
+    "to_utc_timestamp",
+    "translate",
+    "trim",
+    "trunc",
+    "ucase",
+    "unbase64",
+    "unhex",
+    "unix_timestamp",
+    "upper",
+    "var_samp",
+    "weekofyear",
+    "year",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -979,6 +1117,31 @@ mod tests {
                 .contains(&"toStartOfDay")
         );
         assert!(DriverDialect::Generic.builtin_functions().is_empty());
+        assert!(
+            DriverDialect::Hive
+                .builtin_functions()
+                .contains(&"get_json_object")
+        );
+    }
+
+    #[test]
+    fn hive_pages_with_mysql_limit_and_backticks() {
+        // HiveQL has no `OFFSET` keyword — `LIMIT n OFFSET m` is a parse error there — while
+        // `LIMIT offset,rows` works from Hive 2.0 on. Identifiers use backticks like MySQL.
+        assert_eq!(DriverDialect::Hive.paging_clause(20, 50), "LIMIT 20,50");
+        assert_eq!(DriverDialect::Hive.paging_clause(0, 50), "LIMIT 0,50");
+        assert_eq!(DriverDialect::Hive.identifier_quote(), ('`', '`'));
+        assert!(!DriverDialect::Hive.paging_needs_order());
+        assert_eq!(
+            DriverDialect::Hive.quote_table_name("default.users"),
+            "`default`.`users`"
+        );
+        // Hive has no foreign-key enforcement to switch off.
+        assert!(
+            DriverDialect::Hive
+                .session_foreign_keys_sql(false)
+                .is_none()
+        );
     }
 
     #[test]

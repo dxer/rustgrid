@@ -3962,6 +3962,7 @@ async fn fetch_results(connection: &mut MySqlConnection, sql: &str) -> Result<Ve
                     rows: std::mem::take(&mut rows),
                     rows_affected: done.rows_affected(),
                     has_result_set,
+                    truncated: false,
                     last_insert_id: Some(done.last_insert_id()).filter(|id| *id != 0),
                 });
                 kinds.clear();
@@ -4044,6 +4045,7 @@ async fn execute_one(connection: &mut MySqlConnection, sql: &str) -> Result<Quer
             rows: decoded,
             rows_affected: 0,
             has_result_set: true,
+            truncated: false,
             last_insert_id: None,
         })
     } else {
@@ -4057,6 +4059,7 @@ async fn execute_one(connection: &mut MySqlConnection, sql: &str) -> Result<Quer
             rows: Vec::new(),
             rows_affected: result.rows_affected(),
             has_result_set: false,
+            truncated: false,
             last_insert_id: Some(result.last_insert_id()).filter(|id| *id != 0),
         })
     }

@@ -1,7 +1,9 @@
 //! SQL language helpers built on mature third-party crates: `sqlparser` for tokenizing /
 //! keyword metadata and `sqlformat` for beautifying, so the app does not hand-roll a SQL lexer.
 
-use sqlparser::dialect::{Dialect, GenericDialect, MySqlDialect, OracleDialect, PostgreSqlDialect};
+use sqlparser::dialect::{
+    Dialect, GenericDialect, HiveDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
+};
 use sqlparser::keywords::Keyword;
 use sqlparser::tokenizer::{Location, Token, TokenWithSpan, Tokenizer, Whitespace};
 
@@ -18,6 +20,8 @@ pub fn sqlparser_dialect(dialect: DriverDialect) -> Box<dyn Dialect> {
         | DriverDialect::Sqlite
         | DriverDialect::ClickHouse
         | DriverDialect::Generic => Box::new(GenericDialect {}),
+        // HiveQL has backtick identifiers and its own keyword set, which sqlparser models.
+        DriverDialect::Hive => Box::new(HiveDialect {}),
     }
 }
 

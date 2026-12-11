@@ -1,0 +1,39 @@
+# Apache Hive, through the HiveServer2 JDBC driver (Hive 2.0+).
+#
+# Driver jars: download hive-jdbc + its dependencies and list them here, or put them on the
+# bridge's CLASSPATH. Paths accept `~` and are otherwise resolved against this file's folder.
+#   e.g. jars = ["~/jdbc/hive-jdbc-4.0.0.jar", "~/jdbc/hive-service-4.0.0.jar"]
+
+id = "hive"
+name = "Apache Hive"
+url = "jdbc:hive2://{host}:{port}/{database}"
+class = "org.apache.hive.jdbc.HiveDriver"
+port = 10000
+quote = "`"
+
+# HiveQL has no `OFFSET` keyword: `LIMIT n OFFSET m` is a parse error, `LIMIT offset,rows` works
+# from Hive 2.0 on.
+paging = "limit_offset_comma"
+
+# The Hive driver ignores `Connection.setCatalog`, so switching databases needs `USE`.
+use_sql = "USE {database}"
+
+# Hive only accepts DELETE on ACID tables; TRUNCATE always works.
+empty_sql = "TRUNCATE TABLE {table}"
+
+# COUNT(*) scans the whole table on a warehouse; the grid omits the total instead.
+count_rows = false
+
+# Hive tables are not updatable unless they are ACID; remove `read_only_grid` for those.
+capabilities = ["databases", "views", "read_only_grid"]
+
+databases_sql = "SHOW DATABASES"
+ddl_sql = "SHOW CREATE TABLE {database}.{table}"
+
+[properties]
+# Kerberos is opt-in: uncomment and fill in the realm, and set RUSTGRID_KRB5_CONF (or the system
+# krb5.conf) plus a valid ticket with kinit before connecting.
+# "hive.server2.authentication" = "KERBEROS"
+# principal = "hive/_HOST@EXAMPLE.COM"
+#
+# Other engines' switches go here too, e.g. `ssl = "true"` or `transportMode = "http"`.

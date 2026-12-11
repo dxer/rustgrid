@@ -538,6 +538,9 @@ impl AppView {
     /// Ask before closing the main window when there is unsaved work.
     pub(super) fn request_quit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.should_close_main_window(cx) {
+            // Keep the window where it is for the next launch (the title bar's close button
+            // goes through `on_window_should_close` in `main`, this is the Ctrl+Q path).
+            self.remember_window(window);
             window.remove_window();
         }
     }
@@ -550,7 +553,12 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) {
         match action {
-            PendingAction::Quit => window.remove_window(),
+            // The close guard said no the first time (unsaved work), so the window's rectangle
+            // was never taken: remember it now, as the other close paths do.
+            PendingAction::Quit => {
+                self.remember_window(window);
+                window.remove_window()
+            }
             PendingAction::Disconnect { index } => self.disconnect(index, cx),
             PendingAction::DisconnectMany { indexes } => self.disconnect_many(indexes, cx),
             PendingAction::CloseQuery { index } => self.close_query_now(index, cx),

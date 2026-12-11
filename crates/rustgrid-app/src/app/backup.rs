@@ -730,12 +730,6 @@ impl AppView {
             ));
         }
 
-        let mut list = ui::DetailList::new(
-            "backup-detail",
-            &self.backup_detail_scroll,
-            ui::detail_content_width(&widths),
-            header,
-        );
         // The files and the saved configurations share the list; the active sort orders both
         // together (a configuration has no date/size, so it sorts into the empty group).
         let mut rows: Vec<BackupEntry> = self
@@ -750,7 +744,15 @@ impl AppView {
             .collect();
         let sort = self.backup_sort;
         sort.sort_by(&mut rows, |entry| backup_sort_key(entry, self, sort.column));
-        for entry in rows {
+        let mut list = ui::DetailList::new(
+            "backup-detail",
+            &self.backup_detail_scroll,
+            ui::detail_content_width(&widths),
+            header,
+        )
+        .windowed(rows.len());
+        for row_index in list.shown() {
+            let entry = rows[row_index];
             list = list.child(match entry {
                 BackupEntry::File(index) => self.backup_file_detail_row(index, &widths, theme, cx),
                 BackupEntry::Config(index) => {

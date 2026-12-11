@@ -637,6 +637,11 @@ impl AppView {
                         app.update_version = Some(version);
                         app.update_status = UpdateStatus::Installed;
                         app.update_progress = None;
+                        // `relaunch` exits the process outright: no window closes and no quit
+                        // hook runs, so write what they would have — the session, and with it
+                        // the window's rectangle.
+                        app.save_session_now(cx);
+                        app.persist_settings();
                         cx.notify();
                     });
                     // The on-disk executable has been replaced; hand over to it.

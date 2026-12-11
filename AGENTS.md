@@ -165,6 +165,19 @@ not a later refactor.
   `rustgrid-sqlserver`, `rustgrid-clickhouse`, `rustgrid-redis` in standalone mode,
   `rustgrid-mongodb`). Migrated out of `rustgrid-mysql` so PostgreSQL reuses it; `rustgrid-mysql`
   re-exports `Tunnel`.
+- `crates/rustgrid-jdbc` — **JDBC engines from data, not code** (app feature `jdbc`, on by default).
+  Each engine is a TOML descriptor (`dialects/*.toml`, or any file in `<config>/drivers/`) carrying
+  the URL template, driver class, jars, paging syntax and capability list; `JdbcDriverSource` turns
+  each one into its own `Driver`, so Hive/Spark/Trino appear as separate engines in the connection
+  window. The JDBC call itself runs in **one child JVM shared by every connection** (each
+  `java.sql.Connection` is an id inside it): `bridge.rs` spawns `java Bridge.java`
+  (single-file source launch, Java 11+) and speaks a tab-separated line protocol on its
+  stdin/stdout (`bridge/Bridge.java` holds the other side). Out of process on purpose — no
+  `libjvm` linkage, no build-time JDK, no JRE in the installer, and a driver crash only kills the
+  bridge. Nothing is started until a JDBC connection opens. Responses are routed by request id, so
+  a slow query on one connection does not block another; statements on one connection are
+  serialized, and 查询超时 becomes `Statement.setQueryTimeout` with a `cancel` fallback.
+  `docs/jdbc-driver.md` is the format.
 - `crates/rustgrid-odbc` — the **generic ODBC driver** (app feature `driver-odbc`, on by default).
   It connects through a user-installed ODBC driver or a raw connection string and speaks the engine's
   SQL, as the fallback for engines without a native Rust driver (DB2, 达梦, ...). The ODBC

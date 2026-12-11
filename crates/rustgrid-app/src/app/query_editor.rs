@@ -621,7 +621,11 @@ fn batch_info_text(
                 push_line(&mut out, &mut spans, &format!("> {error}"), InfoSpan::Error);
             } else {
                 let outcome = if result.has_result_set {
-                    t!("query.result_rows", count = result.row_count).to_string()
+                    if result.truncated {
+                        t!("query.result_rows_truncated", count = result.row_count).to_string()
+                    } else {
+                        t!("query.result_rows", count = result.row_count).to_string()
+                    }
                 } else if result.rows_affected > 0 {
                     t!("query.rows_affected", count = result.rows_affected).to_string()
                 } else {
@@ -728,7 +732,11 @@ fn query_info_text(
             }
             None => {
                 let outcome = if result.has_result_set {
-                    t!("query.result_rows", count = result.row_count).to_string()
+                    if result.truncated {
+                        t!("query.result_rows_truncated", count = result.row_count).to_string()
+                    } else {
+                        t!("query.result_rows", count = result.row_count).to_string()
+                    }
                 } else if result.rows_affected > 0 {
                     t!("query.rows_affected", count = result.rows_affected).to_string()
                 } else {

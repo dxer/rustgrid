@@ -25,6 +25,7 @@ rustgrid-clickhouse.workspace = true
 rustgrid-redis.workspace = true
 rustgrid-mongodb.workspace = true
 rustgrid-odbc = { workspace = true, optional = true }
+rustgrid-jdbc = { workspace = true, optional = true }
 rustgrid-config.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
@@ -51,8 +52,11 @@ self_update.workspace = true
 [features]
 # The generic ODBC driver is on by default: it loads the ODBC driver manager at runtime, so it
 # adds no link-time or hard runtime dependency and a machine without ODBC still runs normally.
-default = ["driver-odbc"]
+default = ["driver-odbc", "jdbc"]
 driver-odbc = ["dep:rustgrid-odbc"]
+# JDBC engines start a child JVM only when a JDBC connection opens, so a default build carries
+# them without costing memory on a machine that never uses one.
+jdbc = ["dep:rustgrid-jdbc"]
 
 [build-dependencies]
 embed-resource.workspace = true

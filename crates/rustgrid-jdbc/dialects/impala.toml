@@ -1,0 +1,30 @@
+# Apache Impala, through the Cloudera JDBC driver (or the older Impala JDBC 2.x).
+#
+# Driver jars: impalaJDBC4x.jar + its dependencies, listed here or on the bridge's CLASSPATH.
+#   e.g. jars = ["~/jdbc/ImpalaJDBC42.jar"]
+
+id = "impala"
+name = "Apache Impala"
+url = "jdbc:impala://{host}:{port}/{database}"
+class = "com.cloudera.impala.jdbc.Driver"
+port = 21050
+quote = "`"
+
+paging = "limit_offset"
+
+use_sql = "USE {database}"
+empty_sql = "TRUNCATE TABLE {table}"
+count_rows = false
+
+# Impala has no UPDATE/DELETE; writes are INSERT-only and the grid is read-only.
+capabilities = ["databases", "views", "read_only_grid"]
+
+databases_sql = "SHOW DATABASES"
+ddl_sql = "SHOW CREATE TABLE {database}.{table}"
+
+[properties]
+# Kerberos is opt-in: uncomment and fill in the realm, and kinit before connecting.
+# "AuthMech" = "1"
+# "KrbRealm" = "EXAMPLE.COM"
+# "KrbHostFQDN" = "_HOST"
+# "KrbServiceName" = "impala"

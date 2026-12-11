@@ -19,7 +19,7 @@ use gpui::{
 };
 use rustgrid_config::{
     AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout, GroupEntry,
-    LanguageSetting, ThemeSetting, UpdateSource,
+    LanguageSetting, PaneWidths, ThemeSetting, UpdateSource, WindowGeometry,
 };
 use rustgrid_core::{
     AccountKind, BackupObjectKind, CellValue, CollectionDefinition, ColumnInfo, Connection,
@@ -32,9 +32,9 @@ use rustgrid_core::{
     RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SavedBackup,
     SavedQuery, SavedTransfer, ServerSecurableGrant, TableStatus, TlsMode, TunnelAuth, TunnelKind,
     TunnelLayer, UserAccount, UserDetails, UserEdit, UserEditSection, UserEditorSpec, UserMapping,
-    ViewEdit,
+    ViewEdit, is_numeric_type,
 };
-use rustgrid_export::ExportFormat;
+use rustgrid_export::{ExportFormat, ExportOptions, TextDelimiter};
 
 use self::user::UserScope;
 use crate::form::{ConnectionForm, FORM_FIELDS, FormField};
@@ -1032,6 +1032,10 @@ struct ExportWizard {
     /// The P2 output-directory field.
     dir_input: Option<Entity<TextInput>>,
     include_header: bool,
+    /// The separator a 文本文件 export writes (and whether its extension is `.tsv`).
+    text_delimiter: TextDelimiter,
+    /// Whether a CSV starts with a UTF-8 BOM, which is what makes Excel read it as UTF-8.
+    csv_bom: bool,
     continue_on_error: bool,
     running: bool,
     /// Set by 停止 to abort the run loop early (checked between tables/pages).
@@ -1043,6 +1047,17 @@ struct ExportWizard {
     started: Option<std::time::Instant>,
     elapsed: Option<std::time::Duration>,
     error: Option<String>,
+}
+
+impl ExportWizard {
+    /// The options the writer and the default output paths use.
+    fn options(&self) -> ExportOptions {
+        ExportOptions {
+            include_header: self.include_header,
+            text_delimiter: self.text_delimiter,
+            csv_bom: self.csv_bom,
+        }
+    }
 }
 
 /// The source kinds offered by the import wizard's first page: Excel workbooks (one table per
@@ -1806,6 +1821,11 @@ struct TreePane {
     search_query: Option<String>,
     /// Bumped by every keyboard move; the deferred app-wide refresh runs only for the latest.
     nav_generation: u64,
+    /// The rendering snapshot of the last frame with no tree change, tagged with the revision it
+    /// was built from (see [`AppView::tree_revision`]). Repaints that are the tree's own (hover,
+    /// selection, a rename editor) reuse it instead of re-cloning every connection, database and
+    /// table; [`AppView::sync_cached_children`] drops it whenever it pushes a revision change.
+    snapshot_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<Vec<sidebar::TreeConnection>>)>>,
 }
 
 /// The app-wide cell clipboard: the last block copied from any grid, with the SQL `NULL`s the OS
@@ -2850,6 +2870,14 @@ pub struct AppView {
     /// log. Cleared by a plain click in the log.
     log_select_all: bool,
     window_bounds_subscription: Option<Subscription>,
+    /// The window rectangle last seen, persisted on close so the next launch reopens there.
+    window_geometry: Option<WindowGeometry>,
+    /// The side panes' widths last seen, persisted with a short debounce while a divider is being
+    /// dragged (and then again on close, like the window rectangle).
+    pane_widths: Option<PaneWidths>,
+    /// Bumped by every pane-resize tick; the debounced settings save runs only for the latest, so
+    /// a drag writes once after the mouse stops rather than once per tick.
+    pane_save_generation: u64,
     theme_setting: ThemeSetting,
     theme: Theme,
     /// Theme last pushed into the managed inputs/combos, so `sync_input_themes` can skip when
@@ -2919,6 +2947,12 @@ pub struct AppView {
     options_single_click_open: bool,
     /// The staged 数据 page data directory, applied on OK. Empty means no valid value.
     options_data_dir: String,
+    /// The staged 数据 page JDBC `java` path, applied on OK. Empty follows the environment.
+    options_jdbc_java_path: String,
+    /// The 数据 page's editable JDBC Java field.
+    options_jdbc_java_input: Option<Entity<TextInput>>,
+    /// The active JDBC `java` path, persisted in `settings.json`.
+    jdbc_java_path: String,
     /// The 数据 page's editable data-directory field.
     options_data_dir_input: Option<Entity<TextInput>>,
     /// Why the last data-directory change failed, shown under the 数据 page's path.
@@ -3297,6 +3331,10 @@ fn detect_system_language() -> LanguageSetting {
 /// exists) and persisting it. Later launches keep whatever the user last chose.
 pub(crate) fn load_startup_settings(config: &ConfigStore) -> AppSettings {
     let mut settings = config.load_settings().unwrap_or_default();
+    // The JDBC bridge starts its JVM lazily, so the chosen `java` only has to be in place before
+    // the first JDBC connection — setting it here covers every path into the app.
+    #[cfg(feature = "jdbc")]
+    rustgrid_jdbc::set_java_path(Some(std::path::PathBuf::from(&settings.jdbc_java_path)));
     if !config.settings_path().exists() {
         settings.language = detect_system_language();
         let _ = config.save_settings(&settings);
@@ -3467,9 +3505,27 @@ impl AppView {
         }
         let app = cx.weak_entity();
         let app_entity = cx.entity();
+        // The panes start at the widths the user dragged last session (clamped to the current
+        // min/max); the resizable group adopts them as its panel sizes from here.
+        let saved_widths = settings.panes;
         let tree_pane = cx.new(|cx| TreePane::new(app.clone(), cx));
-        let sidebar_host = cx.new(|cx| SidebarHost::new(app.clone(), &app_entity, cx));
-        let info_pane = cx.new(|cx| InfoPane::new(app.clone(), &app_entity, &tree_pane, cx));
+        let sidebar_host = cx.new(|cx| {
+            SidebarHost::new(
+                app.clone(),
+                &app_entity,
+                saved_widths.map(|widths| widths.sidebar),
+                cx,
+            )
+        });
+        let info_pane = cx.new(|cx| {
+            InfoPane::new(
+                app.clone(),
+                &app_entity,
+                &tree_pane,
+                saved_widths.map(|widths| widths.info),
+                cx,
+            )
+        });
         let window_closed = cx.on_window_closed({
             let weak = app.clone();
             move |cx, id| {
@@ -3785,6 +3841,9 @@ impl AppView {
             log_menu: None,
             log_select_all: false,
             window_bounds_subscription: None,
+            window_geometry: settings.window,
+            pane_widths: settings.panes,
+            pane_save_generation: 0,
             theme_setting,
             theme: Theme::dark(),
             synced_input_theme: None,
@@ -3824,6 +3883,9 @@ impl AppView {
             options_restore_session: settings.restore_session,
             options_single_click_open: settings.single_click_open,
             options_data_dir: data_dir,
+            options_jdbc_java_path: settings.jdbc_java_path.clone(),
+            options_jdbc_java_input: None,
+            jdbc_java_path: settings.jdbc_java_path.clone(),
             options_data_dir_input: None,
             options_data_dir_error: None,
             options_data_dir_moving: false,
@@ -4246,10 +4308,41 @@ impl AppView {
             max_statements_per_run: self.max_statements_per_run,
             stop_on_error: self.stop_on_error,
             update_source: self.update_source,
+            jdbc_java_path: self.jdbc_java_path.clone(),
+            window: self.window_geometry,
+            panes: self.pane_widths,
         }) {
             // Preferences failing to persist is not worth a modal; note it in the log line only.
             let _ = error;
         }
+    }
+
+    /// Record the window's current rectangle and persist it, so the next launch opens where
+    /// this one was closed instead of at the fixed default size in the middle of the screen.
+    pub(super) fn remember_window(&mut self, window: &Window) {
+        self.capture_window_bounds(window);
+        self.persist_settings();
+    }
+
+    /// Track the window's rectangle without writing anything. Every way out of the app persists
+    /// it on the way out, and some of them (the updater's relaunch) have no `Window` to ask by
+    /// then, so the last one seen is kept here as the window moves.
+    pub(super) fn capture_window_bounds(&mut self, window: &Window) {
+        let (bounds, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(bounds) => (bounds, false),
+            // The rectangle is the one a maximized window restores to, not the maximized one
+            // (Windows reports the window's normal position), which is exactly what the next
+            // launch should open at.
+            WindowBounds::Maximized(bounds) => (bounds, true),
+            WindowBounds::Fullscreen(_) => return,
+        };
+        self.window_geometry = Some(WindowGeometry {
+            x: f32::from(bounds.origin.x).round() as i32,
+            y: f32::from(bounds.origin.y).round() as i32,
+            width: f32::from(bounds.size.width).max(0.0).round() as u32,
+            height: f32::from(bounds.size.height).max(0.0).round() as u32,
+            maximized,
+        });
     }
 
     /// Whether this click performs a row's "open" action (双击打开 normally, 单击打开 when
@@ -4881,6 +4974,9 @@ impl AppView {
         let tree_revision = self.tree_revision();
         if tree_revision != self.tree_revision {
             self.tree_revision = tree_revision;
+            // The tree's snapshot of these inputs is stale by definition now.
+            self.tree_pane
+                .update(cx, |pane, _| pane.invalidate_snapshot());
             self.tree_pane.update(cx, |_, cx| cx.notify());
         }
         let tab_revision = self.tab_revision(window, cx);
@@ -5378,6 +5474,10 @@ impl Render for AppView {
         if self.window_bounds_subscription.is_none() {
             self.window_bounds_subscription =
                 Some(cx.observe_window_bounds(window, |this, window, cx| {
+                    // Remember where the window is, so closing (even while maximized, or through
+                    // the updater) keeps the rectangle to restore to. Writing happens on the way
+                    // out, not here.
+                    this.capture_window_bounds(window);
                     // The cached object pane / grids don't re-render on their own when the
                     // viewport changes, so notify them (the pane's rows-per-column and the
                     // grids' scrollbar extents depend on it).
@@ -5390,6 +5490,9 @@ impl Render for AppView {
                         cx.notify();
                     });
                 }));
+            // The window may already have been fitted to its display at startup, so start from
+            // where it actually is rather than from the saved rectangle.
+            self.capture_window_bounds(window);
         }
 
         if self.password_focus_pending {
@@ -5530,10 +5633,45 @@ impl Render for AppView {
                     if let (Some(sidebar), Some(info)) =
                         (sizes.first().copied(), sizes.get(2).copied())
                     {
+                        // A hidden pane reports a size of 0; keep its last real width instead
+                        // of remembering 0 (which the next launch would clamp to the minimum).
+                        let previous = this.pane_widths.unwrap_or(PaneWidths {
+                            sidebar: this.sidebar_host.read(cx).width(),
+                            info: this.info_pane.read(cx).width(),
+                        });
+                        let widths = PaneWidths {
+                            sidebar: if sidebar > px(0.0) {
+                                f32::from(sidebar)
+                            } else {
+                                previous.sidebar
+                            },
+                            info: if info > px(0.0) {
+                                f32::from(info)
+                            } else {
+                                previous.info
+                            },
+                        };
                         this.sidebar_host
-                            .update(cx, |pane, cx| pane.set_width(f32::from(sidebar), cx));
+                            .update(cx, |pane, cx| pane.set_width(widths.sidebar, cx));
                         this.info_pane
-                            .update(cx, |pane, cx| pane.set_width(f32::from(info), cx));
+                            .update(cx, |pane, cx| pane.set_width(widths.info, cx));
+                        // Keep the widths for the next launch: recorded here on every tick of a
+                        // drag, written once the drag has settled (the debounced task below), so
+                        // a divider drag does not write the settings file per pixel.
+                        this.pane_widths = Some(widths);
+                        this.pane_save_generation += 1;
+                        let generation = this.pane_save_generation;
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(600))
+                                .await;
+                            let _ = this.update(cx, |this, _| {
+                                if this.pane_save_generation == generation {
+                                    this.persist_settings();
+                                }
+                            });
+                        })
+                        .detach();
                     }
                     // The content pane's width (and with it the tab strip's) changes during the
                     // drag, and the group does not re-render `AppView`.

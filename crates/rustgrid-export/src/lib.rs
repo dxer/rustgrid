@@ -73,17 +73,75 @@ impl ExportFormat {
     }
 }
 
+/// The separator a plain-text export writes between cells.
+///
+/// Tab is the default, which is what makes the 文本文件 format a TSV; the file is then named
+/// `.tsv` so spreadsheets and `pandas` open it without being told the delimiter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextDelimiter {
+    #[default]
+    Tab,
+    Comma,
+    Semicolon,
+    Pipe,
+}
+
+impl TextDelimiter {
+    /// Every delimiter, in the order the wizard lists them.
+    pub const ALL: [TextDelimiter; 4] = [
+        TextDelimiter::Tab,
+        TextDelimiter::Comma,
+        TextDelimiter::Semicolon,
+        TextDelimiter::Pipe,
+    ];
+
+    /// The character written between cells.
+    pub fn character(self) -> char {
+        match self {
+            TextDelimiter::Tab => '\t',
+            TextDelimiter::Comma => ',',
+            TextDelimiter::Semicolon => ';',
+            TextDelimiter::Pipe => '|',
+        }
+    }
+
+    /// The file extension this separator earns: `.tsv` for tabs, `.txt` otherwise.
+    pub fn extension(self) -> &'static str {
+        match self {
+            TextDelimiter::Tab => "tsv",
+            _ => "txt",
+        }
+    }
+
+    /// The i18n key of the wizard's label for this delimiter.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            TextDelimiter::Tab => "export.delimiter.tab",
+            TextDelimiter::Comma => "export.delimiter.comma",
+            TextDelimiter::Semicolon => "export.delimiter.semicolon",
+            TextDelimiter::Pipe => "export.delimiter.pipe",
+        }
+    }
+}
+
 /// The per-run options gathered on the wizard's options page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportOptions {
     /// Whether the header row (CSV/TXT/XLSX) or column list (SQL) is included.
     pub include_header: bool,
+    /// The separator a 文本文件 export writes; ignored by every other format.
+    pub text_delimiter: TextDelimiter,
+    /// Write a UTF-8 BOM in front of a CSV. Excel needs it to read non-ASCII text as UTF-8
+    /// instead of the local code page, which is what turns 中文 into mojibake on a double-click.
+    pub csv_bom: bool,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             include_header: true,
+            text_delimiter: TextDelimiter::default(),
+            csv_bom: true,
         }
     }
 }
@@ -330,13 +388,16 @@ impl TableWriter {
                 options.include_header,
                 ',',
                 false,
+                options.csv_bom,
             )?),
             ExportFormat::Txt => Inner::Txt(TextSink::create(
                 path,
                 columns,
                 options.include_header,
-                '\t',
+                options.text_delimiter.character(),
                 true,
+                // A plain-text export is not meant for Excel; a BOM would corrupt the first cell.
+                false,
             )?),
             ExportFormat::Sql => Inner::Sql(SqlSink::create(
                 path,
@@ -556,12 +617,18 @@ impl TextSink {
         include_header: bool,
         delimiter: char,
         plain: bool,
+        bom: bool,
     ) -> Result<Self> {
         let mut sink = Self {
             out: file_writer(path)?,
             delimiter,
             plain,
         };
+        if bom {
+            // Excel reads a BOM-less file with the local code page; the BOM is what makes it
+            // treat the export as UTF-8.
+            sink.out.write_all("\u{feff}".as_bytes())?;
+        }
         if include_header {
             let cells: Vec<String> = columns.to_vec();
             sink.write_row(&cells)?;
@@ -720,9 +787,27 @@ fn file_writer(path: &Path) -> Result<BufWriter<File>> {
     Ok(BufWriter::new(File::create(path)?))
 }
 
+/// The extension a run with `format` and `options` writes: a 文本文件 export is `.tsv` when it is
+/// tab-separated and `.txt` for the other separators.
+pub fn output_extension(format: ExportFormat, options: ExportOptions) -> &'static str {
+    match format {
+        ExportFormat::Txt => options.text_delimiter.extension(),
+        other => other.extension(),
+    }
+}
+
 /// Derive a default output path for `table` in `directory`.
-pub fn default_output_path(directory: &str, table: &str, format: ExportFormat) -> String {
-    let file = format!("{}.{}", sanitize_file_stem(table), format.extension());
+pub fn default_output_path(
+    directory: &str,
+    table: &str,
+    format: ExportFormat,
+    options: ExportOptions,
+) -> String {
+    let file = format!(
+        "{}.{}",
+        sanitize_file_stem(table),
+        output_extension(format, options)
+    );
     Path::new(directory)
         .join(file)
         .to_string_lossy()
@@ -791,16 +876,57 @@ mod tests {
     #[test]
     fn csv_quotes_and_headers() {
         let (path, text) = write(ExportFormat::Csv, ExportOptions::default());
+        // Excel needs the BOM to read the file as UTF-8 rather than the local code page.
+        assert!(text.starts_with('\u{feff}'), "a CSV starts with a BOM");
+        let text = text.trim_start_matches('\u{feff}');
         assert_eq!(text, "id,name\n1,\"a,b\"\n,\"say \"\"hi\"\"\"\n");
         std::fs::remove_file(&path).ok();
     }
 
     #[test]
+    fn a_csv_can_skip_the_bom() {
+        let options = ExportOptions {
+            csv_bom: false,
+            ..ExportOptions::default()
+        };
+        let (path, text) = write(ExportFormat::Csv, options);
+        assert!(!text.starts_with('\u{feff}'), "{text:?}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_tab_separated_text_file_is_named_tsv() {
+        // Tab is the default, so 文本文件 produces a real TSV; another separator stays .txt.
+        assert_eq!(
+            output_extension(ExportFormat::Txt, ExportOptions::default()),
+            "tsv"
+        );
+        let comma = ExportOptions {
+            text_delimiter: TextDelimiter::Comma,
+            ..ExportOptions::default()
+        };
+        assert_eq!(output_extension(ExportFormat::Txt, comma), "txt");
+        assert_eq!(output_extension(ExportFormat::Csv, comma), "csv");
+        assert_eq!(TextDelimiter::Pipe.character(), '|');
+    }
+
+    #[test]
+    fn the_chosen_delimiter_reaches_the_file() {
+        let options = ExportOptions {
+            text_delimiter: TextDelimiter::Semicolon,
+            ..ExportOptions::default()
+        };
+        let (path, text) = write(ExportFormat::Txt, options);
+        assert!(text.starts_with("id;name"), "{text}");
+        std::fs::remove_file(&path).ok();
+    }
+
     fn csv_without_headers() {
         let (path, text) = write(
             ExportFormat::Csv,
             ExportOptions {
                 include_header: false,
+                ..ExportOptions::default()
             },
         );
         assert_eq!(text.lines().count(), 2);
@@ -938,7 +1064,12 @@ mod tests {
 
     #[test]
     fn default_paths_are_sanitized() {
-        let path = default_output_path("C:\\out", "a/b", ExportFormat::Csv);
+        let path = default_output_path(
+            "C:\\out",
+            "a/b",
+            ExportFormat::Csv,
+            ExportOptions::default(),
+        );
         assert!(path.ends_with("a_b.csv"));
     }
 }

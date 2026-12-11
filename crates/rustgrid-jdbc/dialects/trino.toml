@@ -1,0 +1,26 @@
+# Trino (formerly PrestoSQL).
+#
+# Driver jars: trino-jdbc + its dependencies, listed here or on the bridge's CLASSPATH.
+#   e.g. jars = ["~/jdbc/trino-jdbc-470.jar"]
+
+id = "trino"
+name = "Trino"
+url = "jdbc:trino://{host}:{port}/{database}"
+class = "io.trino.jdbc.TrinoDriver"
+port = 8080
+quote = "\""
+
+paging = "limit_offset"
+
+# Trino's "database" is a catalog and its tables live in a schema, so table names carry
+# `schema.table` and the tree shows them that way.
+schema_in_table_name = true
+
+capabilities = ["databases", "schemas", "views"]
+
+databases_sql = "SHOW CATALOGS"
+
+[properties]
+# Kerberos is opt-in: uncomment and fill in the realm, and kinit before connecting.
+# "KerberosPrincipal" = "trino@EXAMPLE.COM"
+# "KerberosRemoteServiceName" = "trino"

@@ -495,6 +495,7 @@ impl Connection for SqliteConnection {
             rows: Vec::new(),
             rows_affected,
             has_result_set: false,
+            truncated: false,
             last_insert_id,
         }))
     }
@@ -1109,6 +1110,7 @@ fn empty_result(statement: String) -> QueryResult {
         rows: Vec::new(),
         rows_affected: 0,
         has_result_set: false,
+        truncated: false,
         last_insert_id: None,
     }
 }
@@ -1158,6 +1160,7 @@ async fn execute_one(connection: &mut sqlx::SqliteConnection, sql: &str) -> Resu
             rows: decoded,
             rows_affected: 0,
             has_result_set: true,
+            truncated: false,
             last_insert_id: None,
         })
     } else {
@@ -1171,6 +1174,7 @@ async fn execute_one(connection: &mut sqlx::SqliteConnection, sql: &str) -> Resu
             rows: Vec::new(),
             rows_affected: result.rows_affected(),
             has_result_set: false,
+            truncated: false,
             last_insert_id: Some(result.last_insert_rowid() as u64).filter(|id| *id != 0),
         })
     }

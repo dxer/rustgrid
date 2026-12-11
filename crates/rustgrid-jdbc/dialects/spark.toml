@@ -1,0 +1,30 @@
+# Apache Spark SQL, through the Spark Thrift Server (or Databricks' JDBC driver).
+#
+# Driver jars: list the Spark/Databricks JDBC jars here, or put them on the bridge's CLASSPATH.
+#   e.g. jars = ["~/jdbc/spark-standalone-3.4.0.jar"]
+
+id = "spark"
+name = "Spark SQL"
+url = "jdbc:spark://{host}:{port}/{database}"
+class = "com.simba.spark.jdbc.Driver"
+port = 10000
+quote = "`"
+
+# Spark SQL 4.0+ accepts `LIMIT n OFFSET m`. Spark 3.x has no OFFSET at all: the first page loads,
+# later pages fail, and the query editor is the way to page there.
+paging = "limit_offset"
+
+use_sql = "USE {database}"
+empty_sql = "TRUNCATE TABLE {table}"
+count_rows = false
+
+# Spark tables are not updatable; the grid is read-only and writes go through the SQL editor.
+capabilities = ["databases", "views", "read_only_grid"]
+
+databases_sql = "SHOW DATABASES"
+ddl_sql = "SHOW CREATE TABLE {database}.{table}"
+
+[properties]
+# Kerberos is opt-in: uncomment and fill in the realm, and kinit before connecting.
+# "hive.server2.authentication" = "KERBEROS"
+# principal = "hive/_HOST@EXAMPLE.COM"

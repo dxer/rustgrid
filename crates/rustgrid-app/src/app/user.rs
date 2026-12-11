@@ -690,13 +690,17 @@ impl AppView {
             ));
         }
 
+        // Only the rows in view are built: a server with a thousand accounts otherwise lays out
+        // every one of them on each frame.
         let mut list = ui::DetailList::new(
             "users-detail",
             &self.users_detail_scroll,
             ui::detail_content_width(&widths),
             header,
-        );
-        for (index, key, account) in visible {
+        )
+        .windowed(visible.len());
+        for row_index in list.shown() {
+            let (index, key, account) = &visible[row_index];
             let selected = self.users_selection.contains(key);
             let label = account.label();
             let value = |text: String| {
@@ -789,15 +793,10 @@ impl AppView {
                 .fold(0.0, f32::max),
         );
         let rows = self.users_grid.rows_per_column();
-        let mut columns = ui::grid_columns();
-        let mut column = ui::grid_column();
-        let mut count = 0usize;
-        for ((index, key, account), visible_index) in visible.iter().zip(0..) {
-            if count == rows {
-                columns = columns.child(column);
-                column = ui::grid_column();
-                count = 0;
-            }
+        // Only the columns in view are built, as in the objects grid: the closure borrows `cx`,
+        // so it exists before the grid call borrows `self`.
+        let mut build = |visible_index: usize| -> AnyElement {
+            let (index, key, account) = &visible[visible_index];
             let selected = self.users_selection.contains(key);
             let tile = ui::grid_item_sized(
                 SharedString::from(format!("user-tile-{index}")),
@@ -841,19 +840,12 @@ impl AppView {
                     .text_color(rgb(theme.text))
                     .child(account.label()),
             );
-            let _ = visible_index;
-            column = column.child(list_ops::row_with_rect(
-                cx.weak_entity(),
-                tile,
-                MarqueeTarget::Users,
-                key.clone(),
-            ));
-            count += 1;
-        }
+            list_ops::row_with_rect(cx.weak_entity(), tile, MarqueeTarget::Users, key.clone())
+                .into_any_element()
+        };
+        let columns =
+            ui::windowed_columns(&self.users_grid, visible.len(), rows, width, &mut build);
         let _ = keys;
-        if count > 0 {
-            columns = columns.child(column);
-        }
 
         let mut grid = div()
             .flex()

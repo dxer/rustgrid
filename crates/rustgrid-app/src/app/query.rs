@@ -1666,6 +1666,7 @@ impl AppView {
                         let statement = result.statement.clone();
                         let row_count = result.rows.len();
                         let has_result_set = result.has_result_set;
+                        let truncated = result.truncated;
                         let rows_affected = result.rows_affected;
                         let grid_id = if has_result_set {
                             Some(self.install_group_query_grid(
@@ -1685,6 +1686,7 @@ impl AppView {
                             error: None,
                             grid_id,
                             has_result_set,
+                            truncated,
                             row_count,
                             rows_affected,
                         });
@@ -1696,6 +1698,7 @@ impl AppView {
                     error: Some(error),
                     grid_id: None,
                     has_result_set: false,
+                    truncated: false,
                     row_count: 0,
                     rows_affected: 0,
                 }),
@@ -2000,6 +2003,7 @@ impl AppView {
                                 elapsed,
                                 error: Some(error),
                                 has_result_set: false,
+                                truncated: false,
                                 row_count: 0,
                                 rows_affected: 0,
                             });
@@ -2018,6 +2022,7 @@ impl AppView {
                         elapsed,
                         error: None,
                         has_result_set: result.has_result_set,
+                        truncated: result.truncated,
                         row_count: result.rows.len(),
                         rows_affected: result.rows_affected,
                     };

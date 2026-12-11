@@ -95,7 +95,7 @@ Click a screenshot to view it full size.
 - **Backup & restore** — RustGrid's own `.rgbak` container (zstd-compressed), with object
   selection, saved configurations, restore and Extract SQL.
 - **Import & export wizards** — Excel workbooks, CSV and TXT import with column mapping and
-  automatic table creation; `.xlsx` / `.csv` / `.sql` / `.txt` export for a whole table or just the
+  automatic table creation; `.xlsx` / `.csv` / `.sql` / `.txt` (or `.tsv`, tab-separated) export for a whole table or just the
   rows on screen.
 - **Views & routines** — edit a view, function or procedure definition, preview a view, Explain its
   SELECT, and run a function or procedure.
@@ -152,6 +152,8 @@ cargo run -p rustgrid-app
   commands in the query tab); see `docs/mongodb-driver.md`.
 - `crates/rustgrid-tunnel` — shared SSH / SOCKS5 / HTTP tunnel used by the network drivers.
 - `crates/rustgrid-odbc` — generic ODBC driver (DB2, Dameng, ...).
+- `crates/rustgrid-jdbc` — JDBC engines (Hive, Spark SQL, Trino, Impala, ...) described by TOML
+  files and run through a small Java sidecar; see `docs/jdbc-driver.md`.
 - `crates/rustgrid-backup` — the `.rgbak` backup container.
 - `crates/rustgrid-export` — table-data exporters (`.xlsx` / `.csv` / `.sql` / `.txt`).
 - `crates/rustgrid-import` — Excel / CSV / TXT source readers.

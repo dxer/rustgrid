@@ -817,6 +817,7 @@ impl ScriptSession for ClickHouseSession {
                 rows: Vec::new(),
                 rows_affected: 0,
                 has_result_set: false,
+                truncated: false,
                 last_insert_id: None,
             });
         }
@@ -848,6 +849,7 @@ async fn run_statement(client: &Client, sql: &str) -> Result<QueryResult> {
             rows: Vec::new(),
             rows_affected: 0,
             has_result_set: false,
+            truncated: false,
             last_insert_id: None,
         });
     }
@@ -871,6 +873,7 @@ async fn run_statement(client: &Client, sql: &str) -> Result<QueryResult> {
             rows: decoded.rows,
             rows_affected: 0,
             has_result_set: true,
+            truncated: false,
             last_insert_id: None,
         })
     } else {
@@ -885,6 +888,7 @@ async fn run_statement(client: &Client, sql: &str) -> Result<QueryResult> {
             rows: Vec::new(),
             rows_affected: 0,
             has_result_set: false,
+            truncated: false,
             last_insert_id: None,
         })
     }

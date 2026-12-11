@@ -1163,6 +1163,7 @@ impl Connection for OdbcConnection {
             rows,
             rows_affected: affected.unwrap_or(0),
             has_result_set,
+            truncated: false,
             last_insert_id: None,
         })
     }
@@ -1784,6 +1785,12 @@ pub(crate) fn detect_engine(dbms_name: &str) -> String {
         "mysql"
     } else if name.contains("postgres") {
         "postgresql"
+    } else if name.contains("hive") {
+        "hive"
+    } else if name.contains("spark") {
+        // Spark SQL 4.0+ takes the generic `LIMIT n OFFSET m`; the hint is still recorded so the
+        // connection shows which engine it is.
+        "spark"
     } else if name.contains("oracle") {
         "oracle"
     } else if name.contains("sqlite") {
@@ -1802,6 +1809,9 @@ pub(crate) fn dialect_for_engine(engine: &str) -> DriverDialect {
         "sqlite" => DriverDialect::Sqlite,
         "postgresql" | "postgres" => DriverDialect::Postgres,
         "oracle" => DriverDialect::Oracle,
+        // HiveQL pages with `LIMIT offset,rows` and has no `OFFSET` keyword. Spark SQL 4.0+
+        // accepts `LIMIT n OFFSET m`, so it keeps the generic dialect (3.x has no `OFFSET`).
+        "hive" => DriverDialect::Hive,
         _ => DriverDialect::Generic,
     }
 }
@@ -2165,6 +2175,22 @@ mod tests {
             catalog_parts("oracle", "SCOTT", "EMP"),
             (String::new(), "SCOTT".to_string(), "EMP".to_string())
         );
+    }
+
+    #[test]
+    fn hive_and_spark_are_recognized_from_the_driver_name() {
+        // A user usually never types the hint: the ODBC driver's own description names the engine.
+        assert_eq!(
+            detect_engine("Cloudera ODBC Driver for Apache Hive"),
+            "hive"
+        );
+        assert_eq!(detect_engine("Apache Hive"), "hive");
+        assert_eq!(detect_engine("Simba Spark ODBC Driver"), "spark");
+        // And the hint itself goes through the same mapping.
+        assert_eq!(detect_engine("hive"), "hive");
+        // Hive needs its own paging syntax; Spark 4.0+ works with the generic one.
+        assert_eq!(dialect_for_engine("hive"), DriverDialect::Hive);
+        assert_eq!(dialect_for_engine("spark"), DriverDialect::Generic);
     }
 
     #[test]

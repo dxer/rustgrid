@@ -15,7 +15,8 @@ use std::rc::Rc;
 use rfd::AsyncFileDialog;
 use rustgrid_core::{DriverDialect, ObjectKind, PageRequest, SortColumn};
 use rustgrid_export::{
-    ExportOptions, SqlDialect, TableWriter, WorkbookSheet, default_output_path, write_workbook,
+    ExportOptions, SqlDialect, TableWriter, TextDelimiter, WorkbookSheet, default_output_path,
+    write_workbook,
 };
 
 use super::*;
@@ -64,7 +65,7 @@ impl AppView {
                 // Only the initially selected tables have an output path; the rest are filled in
                 // when the user ticks them, so an unticked row never shows a stale directory.
                 let path = if selected {
-                    default_output_path(&output_dir, &name, format)
+                    default_output_path(&output_dir, &name, format, ExportOptions::default())
                 } else {
                     String::new()
                 };
@@ -96,6 +97,8 @@ impl AppView {
             field_combo: None,
             dir_input: Some(dir_input),
             include_header: true,
+            text_delimiter: TextDelimiter::default(),
+            csv_bom: true,
             continue_on_error: true,
             running: false,
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -426,7 +429,12 @@ impl AppView {
             .map(|source| ExportTablePlan {
                 name: source.name.clone(),
                 selected: true,
-                path: default_output_path(&output_dir, &source.name, format),
+                path: default_output_path(
+                    &output_dir,
+                    &source.name,
+                    format,
+                    ExportOptions::default(),
+                ),
             })
             .collect();
         let fields: BTreeMap<String, ExportFields> = sources
@@ -461,6 +469,8 @@ impl AppView {
             field_combo: None,
             dir_input: Some(dir_input),
             include_header: true,
+            text_delimiter: TextDelimiter::default(),
+            csv_bom: true,
             continue_on_error: true,
             running: false,
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -606,8 +616,36 @@ impl AppView {
         wizard.format = format;
         // Re-derive every default path so the extension follows the chosen format.
         let output_dir = wizard.output_dir.clone();
+        let options = wizard.options();
         for table in wizard.tables.iter_mut() {
-            table.path = default_output_path(&output_dir, &table.name, format);
+            table.path = default_output_path(&output_dir, &table.name, format, options);
+        }
+        cx.notify();
+    }
+
+    fn export_toggle_csv_bom(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(wizard) = self.export_wizard.as_mut() {
+            wizard.csv_bom = !wizard.csv_bom;
+            cx.notify();
+        }
+    }
+
+    fn export_set_delimiter(&mut self, delimiter: TextDelimiter, cx: &mut Context<'_, Self>) {
+        let Some(wizard) = self.export_wizard.as_mut() else {
+            return;
+        };
+        if wizard.text_delimiter == delimiter {
+            return;
+        }
+        wizard.text_delimiter = delimiter;
+        // The extension follows the separator (`.tsv` for tabs), so re-derive the paths.
+        if wizard.format == ExportFormat::Txt {
+            let output_dir = wizard.output_dir.clone();
+            let options = wizard.options();
+            for table in wizard.tables.iter_mut() {
+                table.path =
+                    default_output_path(&output_dir, &table.name, ExportFormat::Txt, options);
+            }
         }
         cx.notify();
     }
@@ -752,12 +790,17 @@ impl AppView {
             .as_ref()
             .map(|wizard| wizard.output_dir.clone())
             .unwrap_or_default();
+        let options = self
+            .export_wizard
+            .as_ref()
+            .map(ExportWizard::options)
+            .unwrap_or_default();
         if let Some(wizard) = self.export_wizard.as_mut()
             && let Some(table) = wizard.tables.get_mut(index)
         {
             table.selected = !table.selected;
             if table.selected {
-                table.path = default_output_path(&output_dir, &table.name, format);
+                table.path = default_output_path(&output_dir, &table.name, format, options);
             } else {
                 table.path.clear();
             }
@@ -774,11 +817,12 @@ impl AppView {
         }
         let format = wizard.format;
         let output_dir = wizard.output_dir.clone();
+        let options = wizard.options();
         for table in wizard.tables.iter_mut() {
             table.selected = selected;
             if selected {
                 if table.path.trim().is_empty() {
-                    table.path = default_output_path(&output_dir, &table.name, format);
+                    table.path = default_output_path(&output_dir, &table.name, format, options);
                 }
             } else {
                 table.path.clear();
@@ -791,8 +835,9 @@ impl AppView {
         if let Some(wizard) = self.export_wizard.as_mut() {
             wizard.output_dir = directory.to_string();
             let format = wizard.format;
+            let options = wizard.options();
             for table in wizard.tables.iter_mut().filter(|table| table.selected) {
-                table.path = default_output_path(directory, &table.name, format);
+                table.path = default_output_path(directory, &table.name, format, options);
             }
         }
         cx.notify();
@@ -1170,6 +1215,8 @@ impl AppView {
         let format = wizard.format;
         let options = ExportOptions {
             include_header: wizard.include_header,
+            text_delimiter: wizard.text_delimiter,
+            csv_bom: wizard.csv_bom,
         };
         let continue_on_error = wizard.continue_on_error;
         // A run whose sources are all in memory needs no live connection; only a server-paged
@@ -2142,6 +2189,64 @@ impl AppView {
                 theme,
                 cx.listener(|this, _event, _window, cx| this.export_toggle_continue_on_error(cx)),
             ));
+
+        // Excel reads a BOM-less file with the local code page, which turns 中文 into mojibake.
+        let options = if wizard.format == ExportFormat::Csv {
+            options.child(export_check_row(
+                "export-opt-bom",
+                t!("export.csv_bom").to_string(),
+                wizard.csv_bom,
+                theme,
+                cx.listener(|this, _event, _window, cx| this.export_toggle_csv_bom(cx)),
+            ))
+        } else {
+            options
+        };
+
+        // The separator only matters for a 文本文件 export; it also decides whether the file is
+        // named `.tsv` or `.txt`.
+        let options = if wizard.format == ExportFormat::Txt {
+            options.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pt_1()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .child(t!("export.delimiter").to_string()),
+                    )
+                    .child(div().flex().flex_row().gap_3().children(
+                        TextDelimiter::ALL.iter().map(|delimiter| {
+                            let delimiter = *delimiter;
+                            let selected = wizard.text_delimiter == delimiter;
+                            div()
+                                .id(SharedString::from(format!(
+                                    "export-delimiter-{}",
+                                    delimiter.label_key()
+                                )))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .h(px(22.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _event, _window, cx| {
+                                    this.export_set_delimiter(delimiter, cx)
+                                }))
+                                .child(ui::radio_box(selected, theme))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .child(t!(delimiter.label_key()).to_string()),
+                                )
+                        }),
+                    )),
+            )
+        } else {
+            options
+        };
 
         let source = wizard
             .tables

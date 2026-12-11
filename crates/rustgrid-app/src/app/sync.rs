@@ -3065,13 +3065,16 @@ impl AppView {
             ));
         }
 
+        let sorted = self.sorted_transfer_indices();
         let mut list = ui::DetailList::new(
             "transfer-detail",
             &self.sync.transfer_detail_scroll,
             ui::detail_content_width(&widths),
             header,
-        );
-        for index in self.sorted_transfer_indices() {
+        )
+        .windowed(sorted.len());
+        for row_index in list.shown() {
+            let index = sorted[row_index];
             list = list.child(self.transfer_detail_row(index, &widths, theme, cx));
         }
         list.render(theme)
@@ -4296,7 +4299,10 @@ impl AppView {
             SYNC_LIST_WIDTH - 14.0,
             div(),
         )
-        .header_height(0.0);
+        .header_height(0.0)
+        // The table list's rows are its own height, not the standard 详细列表's; the windowed
+        // spacers have to match or the scroll range drifts.
+        .windowed_rows(visible.len(), SYNC_ROW_HEIGHT);
         if self.sync.tables.is_empty() {
             list = list.child(
                 div()
@@ -4344,6 +4350,9 @@ impl AppView {
                     .items_center()
                     .gap_2()
                     .h(px(SYNC_ROW_HEIGHT))
+                    // Fixed to its row height: the windowed spacers above and below assume the
+                    // rows never shrink to squeeze into the viewport.
+                    .flex_none()
                     .px_2()
                     .mx_1()
                     .rounded_sm()

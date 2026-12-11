@@ -12,7 +12,7 @@ enum TreeStatus {
 
 /// A lightweight, owned snapshot of one connection for rendering the tree. `AppView` keeps the
 /// real `ConnectionNode`; the snapshot only clones names and flags, never passwords.
-struct TreeConnection {
+pub(super) struct TreeConnection {
     index: usize,
     /// The connection profile's id, used to place the row in the persisted tree layout.
     id: String,
@@ -749,7 +749,14 @@ impl TreePane {
             searching: false,
             search_query: None,
             nav_generation: 0,
+            snapshot_cache: std::cell::RefCell::new(None),
         }
+    }
+
+    /// Drop the cached rendering snapshot, so the next frame rebuilds it from `AppView` (see the
+    /// `snapshot_cache` field).
+    pub(super) fn invalidate_snapshot(&self) {
+        self.snapshot_cache.borrow_mut().take();
     }
 
     /// Record `row` (drawn at the current depth) for keyboard navigation and return it wrapped so
@@ -3169,12 +3176,26 @@ impl Render for TreePane {
             };
             let app = app.read(cx);
             let search_query = tree_search_query(&app.tree_search);
+            // Reuse the last frame's snapshot when nothing in the tree changed: the tree's own
+            // repaints (hover, selection, a rename editor) used to re-clone every connection,
+            // database and table for nothing. The revision covers the search text, so a cache
+            // entry never outlives the query it was filtered by.
+            let revision = app.tree_revision();
+            let cached = match self.snapshot_cache.borrow().as_ref() {
+                Some((seen, snapshot)) if *seen == revision => Some(snapshot.clone()),
+                _ => None,
+            };
+            let connections = cached.unwrap_or_else(|| {
+                let fresh = std::rc::Rc::new(snapshot_connections(app, search_query.as_deref()));
+                *self.snapshot_cache.borrow_mut() = Some((revision, fresh.clone()));
+                fresh
+            });
             (
                 app.theme,
                 app.nav_font(),
                 app.nav_font_size(),
                 app.ui_ctrl_wheel_zoom,
-                snapshot_connections(app, search_query.as_deref()),
+                connections,
                 app.tree_layout.clone(),
                 app.rename_row(RowPane::Tree),
                 app.group_rename
@@ -3209,12 +3230,70 @@ impl Render for TreePane {
 
         let mut list = div().flex().flex_col().w_full();
         if layout.is_empty() && !self.searching {
+            // An empty tree used to be a lone grey sentence. Give it the one action it is
+            // asking for, so the first connection is a click away instead of a trip to the
+            // toolbar.
+            let app = self.app.clone();
+            let anchor = self
+                .app
+                .upgrade()
+                .map(|app| app.read(cx).connect_menu_anchor.clone());
             list = list.child(
                 div()
                     .w_full()
                     .p_2()
-                    .text_color(rgb(theme.text_muted))
-                    .child(t!("sidebar.no_connections").to_string()),
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(rgb(theme.text_muted))
+                            .child(t!("sidebar.no_connections").to_string()),
+                    )
+                    .child(
+                        div()
+                            .on_children_prepainted(move |bounds, _window, _cx| {
+                                if let (Some(slot), Some(bounds)) =
+                                    (anchor.as_ref(), bounds.first())
+                                {
+                                    *slot.borrow_mut() = Point::new(bounds.left(), bounds.bottom());
+                                }
+                            })
+                            .child(
+                                div()
+                                    .id("sidebar-empty-connect")
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .h(px(26.0))
+                                    .px_3()
+                                    .rounded(px(6.0))
+                                    .bg(rgb(theme.primary))
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(theme.dialog_bg))
+                                    .cursor_pointer()
+                                    .hover(move |style| style.opacity(0.9))
+                                    .on_click(move |_event, _window, cx| {
+                                        let _ = app.update(cx, |app, cx| {
+                                            app.connect_menu_group = None;
+                                            app.pending_group = None;
+                                            app.connect_menu_open = true;
+                                            app.theme_menu_open = false;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(
+                                        svg()
+                                            .path("icons/new_connection.svg")
+                                            .w(px(14.0))
+                                            .h(px(14.0))
+                                            .text_color(rgb(theme.dialog_bg)),
+                                    )
+                                    .child(t!("main.new_connection").to_string()),
+                            ),
+                    ),
             );
         }
         for entry in &layout {

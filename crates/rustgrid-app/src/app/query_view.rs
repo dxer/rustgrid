@@ -774,6 +774,7 @@ impl AppView {
                             result.error.clone(),
                             result.grid_id,
                             result.has_result_set,
+                            result.truncated,
                             result.row_count,
                             result.rows_affected,
                             result.elapsed,
@@ -800,7 +801,7 @@ impl AppView {
                 .bg(rgb(theme.toolbar_bg))
                 .border_b_1()
                 .border_color(rgb(theme.border));
-            for (index, (_, error, _, _, _, _, _)) in statements.iter().enumerate() {
+            for (index, (_, error, _, _, _, _, _, _)) in statements.iter().enumerate() {
                 let active = index == active_result;
                 let dot = error.as_ref().map(|_| theme.danger);
                 tabs = tabs.child(
@@ -862,6 +863,7 @@ impl AppView {
             statement_error,
             grid_id,
             has_result_set,
+            truncated,
             row_count,
             rows_affected,
             result_elapsed,
@@ -894,7 +896,11 @@ impl AppView {
             }
         } else {
             let outcome = if *has_result_set {
-                t!("query.result_rows", count = row_count).to_string()
+                if *truncated {
+                    t!("query.result_rows_truncated", count = row_count).to_string()
+                } else {
+                    t!("query.result_rows", count = row_count).to_string()
+                }
             } else if *rows_affected > 0 {
                 t!("query.rows_affected", count = rows_affected).to_string()
             } else {
@@ -1273,8 +1279,10 @@ impl AppView {
             &self.query_detail_scroll,
             ui::detail_content_width(&widths),
             header,
-        );
-        for &index in visible {
+        )
+        .windowed(visible.len());
+        for row_index in list.shown() {
+            let &index = &visible[row_index];
             list = list.child(self.query_detail_row(index, &widths, theme, cx));
         }
         list.render(theme)

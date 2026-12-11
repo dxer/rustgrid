@@ -236,6 +236,7 @@ impl PostgresConnection {
             rows: Vec::new(),
             rows_affected,
             has_result_set: false,
+            truncated: false,
             last_insert_id: None,
         })
     }
@@ -279,6 +280,7 @@ impl ScriptSession for PostgresScriptSession {
             rows: Vec::new(),
             rows_affected,
             has_result_set: false,
+            truncated: false,
             last_insert_id: None,
         })
     }
@@ -1351,6 +1353,7 @@ async fn collect_results(
                     rows: std::mem::take(&mut rows),
                     rows_affected: done.rows_affected(),
                     has_result_set,
+                    truncated: false,
                     last_insert_id: None,
                 });
                 types.clear();

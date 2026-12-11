@@ -257,12 +257,15 @@ impl SidebarHost {
     pub(super) fn new(
         app: WeakEntity<AppView>,
         app_entity: &Entity<AppView>,
+        width: Option<f32>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let subscription = cx.observe(app_entity, |_, _, cx| cx.notify());
         Self {
             app,
-            width: SIDEBAR_DEFAULT_WIDTH,
+            width: width
+                .unwrap_or(SIDEBAR_DEFAULT_WIDTH)
+                .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH),
             _subscription: subscription,
         }
     }
@@ -446,13 +449,16 @@ impl InfoPane {
         app: WeakEntity<AppView>,
         app_entity: &Entity<AppView>,
         tree_entity: &Entity<TreePane>,
+        width: Option<f32>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let subscription = cx.observe(app_entity, |_, _, cx| cx.notify());
         let tree_subscription = cx.observe(tree_entity, |_, _, cx| cx.notify());
         Self {
             app,
-            width: INFO_DEFAULT_WIDTH,
+            width: width
+                .unwrap_or(INFO_DEFAULT_WIDTH)
+                .clamp(INFO_MIN_WIDTH, INFO_MAX_WIDTH),
             _subscription: subscription,
             _tree_subscription: tree_subscription,
             form_grid: None,

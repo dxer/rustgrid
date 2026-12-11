@@ -1,5 +1,22 @@
 use super::*;
 
+/// Index the `SHOW TABLE STATUS` rows by table name.
+///
+/// The list used to scan the whole status vector for every row it drew, and again inside the
+/// sort comparator — O(n²) string compares per frame, on a database where the engine reports
+/// statuses for every table.
+fn status_index(
+    statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
+) -> std::collections::HashMap<&str, &rustgrid_core::TableStatus> {
+    statuses
+        .map(|rows| {
+            rows.iter()
+                .map(|(name, status)| (name.as_str(), status))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The object pane's current selection plus its database coordinates and whether it is a view.
 fn object_selection(pane: &Entity<ObjectPane>, cx: &App) -> Option<(usize, usize, String, bool)> {
     let pane = pane.read(cx);
@@ -1653,12 +1670,9 @@ impl ObjectPane {
                 let category = self.category;
                 let key_value = self.key_value;
                 let sort = self.effective_table_sort();
+                let statuses = status_index(table_statuses.as_deref());
                 sort.sort_by(&mut items, |table| {
-                    let status = table_statuses.as_ref().and_then(|list| {
-                        list.iter()
-                            .find(|(name, _)| name == &table.name)
-                            .map(|(_, status)| status)
-                    });
+                    let status = statuses.get(table.name.as_str()).copied();
                     if key_value && category == Category::Tables {
                         key_sort_key(table, status, sort.column)
                     } else {
@@ -1671,7 +1685,7 @@ impl ObjectPane {
                     return match mode {
                         ViewMode::Detail => self.render_key_detail(
                             &items,
-                            table_statuses.as_deref(),
+                            &statuses,
                             &selected,
                             rename.as_ref(),
                             theme,
@@ -1685,7 +1699,7 @@ impl ObjectPane {
                 match mode {
                     ViewMode::Detail => self.render_table_detail(
                         &items,
-                        table_statuses.as_deref(),
+                        &statuses,
                         &selected,
                         rename.as_ref(),
                         theme,
@@ -1704,7 +1718,7 @@ impl ObjectPane {
     fn table_detail_widths(
         &self,
         tables: &[&rustgrid_core::TableInfo],
-        statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
+        statuses: &std::collections::HashMap<&str, &rustgrid_core::TableStatus>,
     ) -> Vec<f32> {
         let yes = t!("common.yes").to_string();
         let no = t!("common.no").to_string();
@@ -1725,11 +1739,7 @@ impl ObjectPane {
         }
         for table in tables {
             longest[0] = longest[0].max(ui::approx_text_width(&object_display(&table.name)) + 30.0);
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
+            let status = statuses.get(table.name.as_str()).copied();
             match self.category {
                 Category::Views => {
                     longest[1] = longest[1].max(ui::approx_text_width(if table.updatable {
@@ -1786,7 +1796,7 @@ impl ObjectPane {
     fn render_table_detail(
         &self,
         tables: &[&rustgrid_core::TableInfo],
-        statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
+        statuses: &std::collections::HashMap<&str, &rustgrid_core::TableStatus>,
         selected: &std::collections::HashSet<String>,
         rename: Option<&RenameRow>,
         theme: Theme,
@@ -1840,19 +1850,19 @@ impl ObjectPane {
             ));
         }
 
+        // Only the rows in view are built (see `DetailList::windowed`): a database with a thousand
+        // tables otherwise lays out every one of them on each frame.
         let mut list = ui::DetailList::new(
             "object-detail",
             &self.detail_scroll,
             ui::detail_content_width(&widths),
             header,
-        );
-        for table in tables {
+        )
+        .windowed(tables.len());
+        for index in list.shown() {
+            let table = tables[index];
             let key = table.name.clone();
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
+            let status = statuses.get(table.name.as_str()).copied();
             let row = self.table_row(
                 table,
                 status,
@@ -1871,7 +1881,7 @@ impl ObjectPane {
     fn render_key_detail(
         &self,
         tables: &[&rustgrid_core::TableInfo],
-        statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
+        statuses: &std::collections::HashMap<&str, &rustgrid_core::TableStatus>,
         selected: &std::collections::HashSet<String>,
         rename: Option<&RenameRow>,
         theme: Theme,
@@ -1894,11 +1904,7 @@ impl ObjectPane {
             ui::approx_text_width(&labels[5]),
         ];
         for table in tables {
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
+            let status = statuses.get(table.name.as_str()).copied();
             longest[0] = longest[0].max(ui::approx_text_width(&key_group(&table.name)));
             longest[1] = longest[1].max(ui::approx_text_width(&object_display(&table.name)) + 30.0);
             longest[2] = longest[2].max(ui::approx_text_width(
@@ -1962,14 +1968,12 @@ impl ObjectPane {
             &self.detail_scroll,
             ui::detail_content_width(&widths),
             header,
-        );
-        for table in tables {
+        )
+        .windowed(tables.len());
+        for index in list.shown() {
+            let table = tables[index];
             let key = table.name.clone();
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
+            let status = statuses.get(table.name.as_str()).copied();
             let row = self.key_row(
                 table,
                 status,
@@ -2309,23 +2313,15 @@ impl ObjectPane {
                 .fold(0.0, f32::max),
         );
         let rows = self.grid.rows_per_column();
-        let mut columns = ui::grid_columns();
-        let mut column = ui::grid_column();
-        let mut count = 0usize;
-        for table in tables {
-            if count == rows {
-                columns = columns.child(column);
-                column = ui::grid_column();
-                count = 0;
-            }
+        // Only the columns in view are built: with a thousand tables the frame costs a grid of a
+        // few dozen. The closure borrows `cx`, so it is built before the grid borrows `self`.
+        let mut build = |index: usize| -> AnyElement {
+            let table = tables[index];
             let key = table.name.clone();
             let tile = self.table_tile(table, selected.contains(&key), rename, theme, width, cx);
-            column = column.child(object_row_with_rect(self.app.clone(), tile, key));
-            count += 1;
-        }
-        if count > 0 {
-            columns = columns.child(column);
-        }
+            object_row_with_rect(self.app.clone(), tile, key).into_any_element()
+        };
+        let columns = ui::windowed_columns(&self.grid, tables.len(), rows, width, &mut build);
         self.render_grid(columns, theme, cx)
     }
 
@@ -2522,8 +2518,10 @@ impl ObjectPane {
             &self.detail_scroll,
             ui::detail_content_width(&widths),
             header,
-        );
-        for routine in routines {
+        )
+        .windowed(routines.len());
+        for index in list.shown() {
+            let routine = routines[index];
             let key = routine.name.clone();
             let row = self.routine_row(routine, selected.contains(&key), &widths, theme, cx);
             list = list.child(object_row_with_rect(self.app.clone(), row, key));
@@ -2673,23 +2671,13 @@ impl ObjectPane {
                 .fold(0.0, f32::max),
         );
         let rows = self.grid.rows_per_column();
-        let mut columns = ui::grid_columns();
-        let mut column = ui::grid_column();
-        let mut count = 0usize;
-        for routine in routines {
-            if count == rows {
-                columns = columns.child(column);
-                column = ui::grid_column();
-                count = 0;
-            }
+        let mut build = |index: usize| -> AnyElement {
+            let routine = routines[index];
             let key = routine.name.clone();
             let tile = self.routine_tile(routine, selected.contains(&key), theme, width, cx);
-            column = column.child(object_row_with_rect(self.app.clone(), tile, key));
-            count += 1;
-        }
-        if count > 0 {
-            columns = columns.child(column);
-        }
+            object_row_with_rect(self.app.clone(), tile, key).into_any_element()
+        };
+        let columns = ui::windowed_columns(&self.grid, routines.len(), rows, width, &mut build);
         self.render_grid(columns, theme, cx)
     }
 
@@ -2862,7 +2850,7 @@ impl ObjectPane {
     }
 
     /// Select object `index` from the keyboard (replacing the multi-selection) and scroll it into
-    /// view, from the row bounds the last frame recorded.
+    /// view by index — the windowed rows and tiles have no rectangle to reveal by.
     fn object_select(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         let Some(key) = self.visible_keys.get(index).cloned() else {
             return;
@@ -2885,17 +2873,20 @@ impl ObjectPane {
             });
         })
         .detach();
-        let bounds = self
-            .app
-            .upgrade()
-            .and_then(|app| app.read(cx).objects_row_rects.get(&key).copied());
-        if let Some(bounds) = bounds {
-            match self.mode {
-                ViewMode::Detail => self.detail_scroll.reveal(bounds),
-                ViewMode::Grid => self.grid.reveal(bounds),
+        self.reveal_index(index);
+        cx.notify();
+    }
+
+    /// Scroll the object at `index` into view in whichever mode the pane shows.
+    fn reveal_index(&self, index: usize) {
+        match self.mode {
+            ViewMode::Detail => self.detail_scroll.reveal_row(index),
+            ViewMode::Grid => {
+                let rows = self.grid.rows_per_column();
+                let width = self.grid.tile_width();
+                self.grid.reveal_item(index, rows, width)
             }
         }
-        cx.notify();
     }
 
     /// Move the selection for one navigation key, following the current layout.
@@ -2904,22 +2895,17 @@ impl ObjectPane {
         if count == 0 {
             return;
         }
-        // The size of one item, from the last frame, for paging by a screenful.
-        let item = self.visible_keys.first().and_then(|key| {
-            self.app
-                .upgrade()
-                .and_then(|app| app.read(cx).objects_row_rects.get(key).copied())
-        });
+        // The size of one item, for paging by a screenful: a fixed row height in the detail list,
+        // the tile width the last frame built (falling back to the default) in the grid.
         let (per_column, page) = match self.mode {
             ViewMode::Detail => {
-                let row_height = item.map_or(24.0, |bounds| f32::from(bounds.size.height));
-                let rows = (self.detail_scroll.viewport_height() / row_height.max(1.0)) as usize;
+                let rows = (self.detail_scroll.viewport_height() / ui::DETAIL_ROW_HEIGHT) as usize;
                 (usize::MAX, rows.saturating_sub(1).max(1))
             }
             ViewMode::Grid => {
                 let per_column = self.grid.rows_per_column().max(1);
-                let width = item.map_or(160.0, |bounds| f32::from(bounds.size.width));
-                let columns = (self.grid.viewport_width() / width.max(1.0)) as usize;
+                let width = self.grid.tile_width().max(ui::GRID_ITEM_WIDTH).max(1.0);
+                let columns = (self.grid.viewport_width() / width) as usize;
                 (per_column, per_column * columns.max(1))
             }
         };
@@ -3091,18 +3077,8 @@ impl ObjectPane {
     /// `objects_selection`, so mirror it into this pane's cursor and reveal the row.
     pub(super) fn select_from_tree(&mut self, cx: &mut Context<'_, Self>) {
         self.sync_single_from_app(cx);
-        let Some(key) = self.selected.clone() else {
-            return;
-        };
-        let bounds = self
-            .app
-            .upgrade()
-            .and_then(|app| app.read(cx).objects_row_rects.get(&key).copied());
-        if let Some(bounds) = bounds {
-            match self.mode {
-                ViewMode::Detail => self.detail_scroll.reveal(bounds),
-                ViewMode::Grid => self.grid.reveal(bounds),
-            }
+        if let Some(index) = self.object_index() {
+            self.reveal_index(index);
         }
         cx.notify();
     }

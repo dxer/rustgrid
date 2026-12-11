@@ -428,6 +428,7 @@ impl MongoConnection {
                     rows: vec![vec![CellValue::Int(total as i64)]],
                     rows_affected: 0,
                     has_result_set: true,
+                    truncated: false,
                     last_insert_id: None,
                 })
             }
@@ -454,6 +455,7 @@ impl MongoConnection {
                     rows,
                     rows_affected: 0,
                     has_result_set: true,
+                    truncated: false,
                     last_insert_id: None,
                 })
             }
@@ -485,6 +487,7 @@ impl MongoConnection {
                     rows,
                     rows_affected: 0,
                     has_result_set: true,
+                    truncated: false,
                     last_insert_id: None,
                 })
             }
@@ -535,6 +538,7 @@ impl MongoConnection {
                         rows: Vec::new(),
                         rows_affected: affected,
                         has_result_set: false,
+                        truncated: false,
                         last_insert_id: None,
                     });
                 }
@@ -546,6 +550,7 @@ impl MongoConnection {
                     rows,
                     rows_affected: affected,
                     has_result_set: true,
+                    truncated: false,
                     last_insert_id: None,
                 })
             }
@@ -1471,6 +1476,7 @@ fn result_from_documents(statement: &str, documents: &[Document]) -> QueryResult
         rows,
         rows_affected: 0,
         has_result_set: true,
+        truncated: false,
         last_insert_id: None,
     }
 }

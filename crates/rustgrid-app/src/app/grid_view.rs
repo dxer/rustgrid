@@ -536,6 +536,15 @@ impl Render for GridView {
                 .map(|column| column.name.clone())
                 .collect::<Vec<_>>(),
         );
+        // Numeric columns right-align their values, like every desktop data grid; decided once per
+        // frame here rather than per cell.
+        let numeric_columns = Arc::new(
+            self.state
+                .columns
+                .iter()
+                .map(|column| is_numeric_type(&column.data_type))
+                .collect::<Vec<_>>(),
+        );
         let data_rows = rows.len();
         let column_count = widths.len();
         // The fill handle sits on the active selection's bottom-right cell (Excel's 自动填充).
@@ -921,6 +930,13 @@ impl Render for GridView {
                                     cell_element = cell_element.child(input.clone());
                                 }
                                 _ => {
+                                    // A numeric column's value sits at the right edge so digits
+                                    // line up down the column; text (and the NULL marker) stays
+                                    // left. The in-place editor keeps its own alignment.
+                                    let right_align = !editing_here
+                                        && !is_null
+                                        && numeric_columns.get(index).copied().unwrap_or(false)
+                                        && !display.is_empty();
                                     // Constrain the value to the cell's padded content box: gpui's
                                     // overflow clip is the border box, so an unconstrained child
                                     // would still run into the right padding and touch the divider.
@@ -929,6 +945,7 @@ impl Render for GridView {
                                             .w_full()
                                             .min_w(px(0.0))
                                             .overflow_hidden()
+                                            .when(right_align, |slot| slot.flex().justify_end())
                                             .child(display),
                                     );
                                 }

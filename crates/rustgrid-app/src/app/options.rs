@@ -441,6 +441,7 @@ impl AppView {
         self.ensure_update_source_combo(cx);
         self.sync_update_source_combo(cx);
         self.ensure_data_dir_input(cx);
+        self.ensure_jdbc_java_input(cx);
         self.set_options_data_dir(self.options_data_dir.clone(), cx);
         let weak = cx.weak_entity();
         let app_entity = cx.entity();
@@ -769,6 +770,61 @@ impl AppView {
         }
     }
 
+    /// Build the 数据 page's JDBC Java field on the first open.
+    fn ensure_jdbc_java_input(&mut self, cx: &mut Context<'_, Self>) {
+        if self.options_jdbc_java_input.is_some() {
+            return;
+        }
+        let theme = self.theme;
+        let weak = cx.weak_entity();
+        let text = self.options_jdbc_java_path.clone();
+        let input = cx.new(move |cx| {
+            TextInput::new(
+                theme,
+                text,
+                TextInputOptions {
+                    placeholder: t!("options.data.java_hint").to_string().into(),
+                    ..Default::default()
+                },
+                cx,
+            )
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = weak.update(cx, |app, cx| {
+                    app.options_jdbc_java_path = text.to_string();
+                    cx.notify();
+                });
+            }))
+        });
+        self.options_jdbc_java_input = Some(input);
+    }
+
+    /// Open the native file picker for the 数据 page's JDBC Java field.
+    fn browse_jdbc_java(&mut self, cx: &mut Context<'_, Self>) {
+        let start = self.options_jdbc_java_path.trim().to_string();
+        let title = t!("options.data.java").to_string();
+        cx.spawn(async move |this, cx| {
+            let mut dialog = AsyncFileDialog::new().set_title(title);
+            if !start.is_empty()
+                && let Some(parent) = Path::new(&start).parent()
+                && parent.is_dir()
+            {
+                dialog = dialog.set_directory(parent);
+            }
+            let Some(handle) = dialog.pick_file().await else {
+                return;
+            };
+            let path = handle.path().display().to_string();
+            let _ = this.update(cx, |app, cx| {
+                app.options_jdbc_java_path = path.clone();
+                if let Some(input) = app.options_jdbc_java_input.clone() {
+                    input.update(cx, |input, cx| input.set_text(path, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Build the 数据 page's path field on the first open.
     fn ensure_data_dir_input(&mut self, cx: &mut Context<'_, Self>) {
         if self.options_data_dir_input.is_some() {
@@ -992,6 +1048,11 @@ impl AppView {
         self.single_click_open = self.options_single_click_open;
         self.stop_on_error = self.options_stop_on_error;
         self.update_source = self.options_update_source;
+        // The bridge reads the path when it starts the JVM, so a change here applies to the next
+        // JDBC connection (the current JVM keeps running until its last connection closes).
+        self.jdbc_java_path = self.options_jdbc_java_path.trim().to_string();
+        #[cfg(feature = "jdbc")]
+        rustgrid_jdbc::set_java_path(Some(std::path::PathBuf::from(&self.jdbc_java_path)));
         // The 编辑器 settings reach the editors that are already open, not only the next one: the
         // font is rendered from the wrapper's options every frame, and 显示行号 / 自动换行 are
         // pushed into each editor's state here.
@@ -1796,6 +1857,56 @@ impl AppView {
                                     .child(error),
                             )
                         }),
+                ),
+            )
+            .child(section_label(theme, t!("options.data.jdbc").to_string()))
+            .child(
+                settings_card(theme).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.text))
+                                .child(t!("options.data.java").to_string()),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(24.0))
+                                .children(self.options_jdbc_java_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .flex_wrap()
+                                .w_full()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(120.0))
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(theme.text_muted))
+                                        .child(t!("options.data.java_hint").to_string()),
+                                )
+                                .child(self.win_button(
+                                    "options-jdbc-java-browse",
+                                    t!("options.data.browse").to_string(),
+                                    ButtonKind::Default,
+                                    cx.listener(|this, _event, _window, cx| {
+                                        this.browse_jdbc_java(cx)
+                                    }),
+                                )),
+                        ),
                 ),
             )
     }

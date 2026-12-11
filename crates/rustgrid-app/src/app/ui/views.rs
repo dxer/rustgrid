@@ -41,6 +41,14 @@ pub(crate) const GRID_ITEM_WIDTH: f32 = 220.0;
 pub(crate) const GRID_ITEM_MAX_WIDTH: f32 = 620.0;
 /// The bottom margin a column leaves before it decides it has no room for another row.
 pub(crate) const GRID_BOTTOM_MARGIN: f32 = 16.0;
+/// The gutter between two columns of a 平铺网格, and the inset around the whole grid. Spelled out
+/// in pixels rather than as `gap_1` / `p_1`, because a windowed grid works out where each column
+/// sits from them (see [`ColumnGrid::columns_shown`]).
+const GRID_GAP: f32 = 4.0;
+const GRID_INSET: f32 = 4.0;
+/// How wide to assume for a grid viewport that has never been laid out (it reports zero): wider
+/// than any window, so that the first frame is already full.
+const GRID_UNMEASURED_VIEWPORT: f32 = 2560.0;
 
 /// The height of a 详细列表's sticky header strip, shared by [`detail_header_row`] and the
 /// vertical scrollbar, which starts below it.
@@ -382,6 +390,22 @@ pub(crate) struct DetailList {
     header_height: f32,
     header: Div,
     rows: Div,
+    /// Set when the list's rows are windowed: which of them this frame builds, and the viewport
+    /// they were chosen for (see [`DetailList::windowed`]).
+    windowed: Option<WindowedRows>,
+}
+
+/// One frame of a windowed 详细列表's rows.
+struct WindowedRows {
+    /// How far down the rows the viewport was scrolled, and how tall it is, when the rows were
+    /// chosen: what the measurement canvas compares the laid-out viewport against.
+    origin: (f32, f32),
+    /// The rows built for this frame, by index into the whole list.
+    shown: std::ops::Range<usize>,
+    count: usize,
+    /// The height every row takes, [`DETAIL_ROW_HEIGHT`] for the standard rows and
+    /// [`crate::app::sync`]'s own for the transfer list.
+    row_height: f32,
 }
 
 impl DetailList {
@@ -405,6 +429,7 @@ impl DetailList {
             header_height: DETAIL_HEADER_HEIGHT,
             header,
             rows: div().flex().flex_col().min_w(px(content_width)),
+            windowed: None,
         }
     }
 
@@ -419,6 +444,40 @@ impl DetailList {
     pub(crate) fn child(mut self, child: impl IntoElement) -> Self {
         self.rows = self.rows.child(child);
         self
+    }
+
+    /// Window the list's `count` rows, each exactly [`DETAIL_ROW_HEIGHT`] tall as every
+    /// [`detail_row`] is: the caller then builds only the rows [`shown`](Self::shown) names for
+    /// this frame, and the frame pads the rest with blank space of the same height. The scroll range
+    /// and the scrollbar stay the full list's, while a database with a thousand tables costs a frame
+    /// like one with twenty. Because an unbuilt row has no rectangle, anything that scrolls to a
+    /// row must address it by index ([`DetailScroll::reveal_row`]), not by the bounds a paint
+    /// recorded.
+    pub(crate) fn windowed(self, count: usize) -> Self {
+        self.windowed_rows(count, DETAIL_ROW_HEIGHT)
+    }
+
+    /// [`windowed`](Self::windowed) for rows of a height other than [`DETAIL_ROW_HEIGHT`] (the
+    /// sync page's table list is a pixel denser). Every row must be exactly `row_height` tall with
+    /// no vertical gap, or the spacers drift out of step with the rows.
+    pub(crate) fn windowed_rows(mut self, count: usize, row_height: f32) -> Self {
+        let scrolled = -f32::from(self.vscroll.offset().y);
+        let viewport = f32::from(self.vscroll.bounds().size.height);
+        self.windowed = Some(WindowedRows {
+            origin: (scrolled, viewport),
+            shown: detail_row_window(scrolled, viewport, count, row_height),
+            count,
+            row_height,
+        });
+        self
+    }
+
+    /// The rows a [`windowed`](Self::windowed) list builds this frame, by index into the whole
+    /// list. A list that is not windowed builds none this way.
+    pub(crate) fn shown(&self) -> std::ops::Range<usize> {
+        self.windowed
+            .as_ref()
+            .map_or(0..0, |windowed| windowed.shown.clone())
     }
 
     /// Build the frame. The header and the vertical scroller share one horizontally-scrolled
@@ -437,7 +496,21 @@ impl DetailList {
             header_height,
             header,
             rows,
+            windowed,
         } = self;
+
+        // Windowed rows were picked from where the viewport was when this frame was rendered; the
+        // measurement canvas below compares that with where the layout then put it.
+        let mut window_origin = None;
+        let (leading, trailing, row_height) =
+            windowed.map_or((0, 0, DETAIL_ROW_HEIGHT), |windowed| {
+                window_origin = Some(windowed.origin);
+                (
+                    windowed.shown.start,
+                    windowed.count - windowed.shown.end,
+                    windowed.row_height,
+                )
+            });
 
         // Read the overflow state measured after the previous layout, and refresh it once the
         // current layout has run (see the measurement canvas below).
@@ -461,6 +534,18 @@ impl DetailList {
                 if v_flag.get() != v {
                     v_flag.set(v);
                     window.request_animation_frame();
+                }
+                // Layout can move the rows viewport after the rows were chosen: it clamps a scroll
+                // offset the list no longer has the extent for, and it measures a viewport that had
+                // never been laid out. The rows on screen are then the wrong ones, so draw again.
+                if let Some(chosen) = window_origin {
+                    let now = (
+                        -f32::from(measure_v.offset().y),
+                        f32::from(measure_v.bounds().size.height),
+                    );
+                    if chosen != now {
+                        window.request_animation_frame();
+                    }
                 }
             },
         );
@@ -573,7 +658,10 @@ impl DetailList {
                                                     .overflow_y_scroll()
                                                     .restrict_scroll_to_axis()
                                                     .track_scroll(&vscroll)
-                                                    .child(rows),
+                                                    // A windowed list's unbuilt rows, as blank space above and below the ones this frame built.
+                                                    .child(detail_row_spacer(leading, row_height))
+                                                    .child(rows)
+                                                    .child(detail_row_spacer(trailing, row_height)),
                                             ),
                                     ),
                             )
@@ -584,6 +672,37 @@ impl DetailList {
             .child(measure.absolute().inset_0())
             .into_any_element()
     }
+}
+
+/// How tall to assume for a rows viewport that has never been laid out (it reports zero): a
+/// hundred rows, more than any window shows, so that the first frame is already full.
+const DETAIL_UNMEASURED_VIEWPORT: f32 = 100.0 * DETAIL_ROW_HEIGHT;
+
+/// Which of a windowed 详细列表's `count` rows to build for a viewport whose top edge sits
+/// `scrolled` pixels into the rows and that is `viewport` pixels tall, the rows being `row_height`
+/// tall each. A row that only partly shows counts.
+fn detail_row_window(
+    scrolled: f32,
+    viewport: f32,
+    count: usize,
+    row_height: f32,
+) -> std::ops::Range<usize> {
+    let row_height = if row_height > 0.0 { row_height } else { 1.0 };
+    let viewport = if viewport > 0.0 {
+        viewport
+    } else {
+        DETAIL_UNMEASURED_VIEWPORT
+    };
+    let scrolled = scrolled.max(0.0);
+    let first = (scrolled / row_height).floor();
+    let last = ((scrolled + viewport) / row_height).ceil();
+    (first as usize).min(count)..(last as usize).min(count)
+}
+
+/// The blank that stands in for `rows` rows the viewport is not showing, so the content keeps the
+/// whole list's height and with it the scroll range.
+fn detail_row_spacer(rows: usize, row_height: f32) -> Div {
+    div().flex_none().h(px(rows as f32 * row_height))
 }
 
 /// The horizontal scrollbar of a 详细列表, drawn only when the columns overflow. `on_mouse_down`
@@ -972,15 +1091,88 @@ impl Render for DetailTextTooltip {
 }
 
 /// The row of columns of a 平铺网格. Add one [`grid_column`] per column and let the caller put the
-/// whole thing inside a [`ColumnGrid::scroller`].
+/// whole thing inside a [`ColumnGrid::scroller`]. A grid with many items is laid out by
+/// [`windowed_columns`] instead, which builds only the columns in view.
 pub(crate) fn grid_columns() -> Div {
-    div().flex().flex_row().items_start().gap_1().p_1()
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(GRID_GAP))
+        .p(px(GRID_INSET))
 }
 
 /// One vertical column of a 平铺网格. Items stack with no vertical gap so the shared row height is
 /// the only spacing — every page's grid therefore has the same density.
 pub(crate) fn grid_column() -> Div {
     div().flex().flex_col()
+}
+
+/// The width a column of tiles `width` wide takes up in a 平铺网格, gutter included: where the
+/// column after it starts.
+fn grid_column_pitch(width: f32) -> f32 {
+    width + GRID_GAP
+}
+
+/// Which of a windowed 平铺网格's `count_columns` columns to build for a viewport whose left edge
+/// sits `scrolled` pixels into the columns and that is `viewport` pixels wide. A column that only
+/// partly shows counts, and one column of margin is kept on each side so a fast wheel never leaves
+/// an edge of the grid bare for a frame.
+fn grid_column_window(
+    scrolled: f32,
+    viewport: f32,
+    width: f32,
+    count_columns: usize,
+) -> std::ops::Range<usize> {
+    let pitch = grid_column_pitch(width);
+    if pitch <= 0.0 {
+        // A zero-width tile puts every column in the same place: they are all "in view".
+        return 0..count_columns;
+    }
+    let viewport = if viewport > 0.0 {
+        viewport
+    } else {
+        GRID_UNMEASURED_VIEWPORT
+    };
+    let scrolled = scrolled.max(0.0);
+    let first = (((scrolled - GRID_INSET) / pitch).floor().max(0.0) as usize)
+        .saturating_sub(1)
+        .min(count_columns);
+    let last = (((scrolled + viewport - GRID_INSET) / pitch).ceil().max(0.0) as usize + 1)
+        .clamp(first, count_columns);
+    first..last
+}
+
+/// Lay out `count` items column-major, `rows` to a column of tiles `width` wide, building only the
+/// columns the viewport can show (and one more on each side); `tile` builds the item at an index.
+/// The other columns stand in as blank space of the same width, so the grid is as long as it always
+/// was — the scroll range and the scrollbar do not move — while a database with a thousand tables
+/// costs a frame like one with a few dozen. Because an unbuilt tile has no rectangle, anything
+/// that scrolls to an item must address it by index ([`ColumnGrid::reveal_item`]), and the
+/// marquee can only reach the tiles that are built, which are the ones on screen.
+pub(crate) fn windowed_columns(
+    grid: &ColumnGrid,
+    count: usize,
+    rows: usize,
+    width: f32,
+    mut tile: impl FnMut(usize) -> AnyElement,
+) -> Div {
+    let rows = rows.max(1);
+    let shown = grid.columns_shown(rows, width, count);
+    grid.tile_width.set(width);
+    let mut columns = grid_columns();
+    for column in 0..count.div_ceil(rows) {
+        if !shown.contains(&column) {
+            columns = columns.child(div().flex_none().w(px(width)));
+            continue;
+        }
+        let mut tiles = grid_column();
+        for index in column * rows..((column + 1) * rows).min(count) {
+            tiles = tiles.child(tile(index));
+        }
+        columns = columns.child(tiles);
+    }
+    columns
 }
 
 /// The base styling of one item of a 平铺网格 column, at an explicit width. The caller adds the
@@ -1067,6 +1259,21 @@ pub(crate) struct ColumnGrid {
     /// frame then already wraps its columns at the real height instead of laying out one tall
     /// clipped column and reflowing a frame later.
     viewport: Cell<f32>,
+    /// The tile width the last built frame used, kept so keyboard paging (`object_step`) can size
+    /// a pageful of columns without painted rectangles to measure (see [`windowed_columns`]).
+    tile_width: Cell<f32>,
+}
+
+/// How far into the content a viewport that shows `scrolled .. scrolled + viewport` has to
+/// scroll for the item at `top .. top + height` to be wholly visible: unchanged when it already is.
+fn reveal_target(scrolled: f32, viewport: f32, top: f32, height: f32) -> f32 {
+    if top < scrolled {
+        top
+    } else if top + height > scrolled + viewport {
+        top + height - viewport
+    } else {
+        scrolled
+    }
 }
 
 /// Scroll `scroll` vertically just enough that `item` (window bounds from the last frame) is fully
@@ -1085,26 +1292,25 @@ pub(crate) fn reveal_vertically(scroll: &ScrollHandle, item: Bounds<Pixels>) {
     scroll.set_offset(offset);
 }
 
-/// Scroll `scroll` horizontally just enough that `item` is fully visible (see
-/// [`reveal_vertically`]).
-pub(crate) fn reveal_horizontally(scroll: &ScrollHandle, item: Bounds<Pixels>) {
-    let view = scroll.bounds();
-    let mut offset = scroll.offset();
-    if item.left() < view.left() {
-        offset.x += view.left() - item.left();
-    } else if item.right() > view.right() {
-        offset.x -= item.right() - view.right();
-    } else {
-        return;
-    }
-    offset.x = offset.x.min(px(0.0)).max(-scroll.max_offset().x);
-    scroll.set_offset(offset);
-}
-
 impl DetailScroll {
-    /// Scroll the rows so `row` is visible after a keyboard move.
-    pub(crate) fn reveal(&self, row: Bounds<Pixels>) {
-        reveal_vertically(&self.vscroll, row);
+    /// Scroll the rows so row `index` is visible after a keyboard move. Every row is
+    /// [`DETAIL_ROW_HEIGHT`] tall, so the row's place is known without its being built.
+    pub(crate) fn reveal_row(&self, index: usize) {
+        let viewport = self.viewport_height();
+        if viewport <= 0.0 {
+            return;
+        }
+        let scrolled = -f32::from(self.vscroll.offset().y);
+        let target = reveal_target(
+            scrolled,
+            viewport,
+            index as f32 * DETAIL_ROW_HEIGHT,
+            DETAIL_ROW_HEIGHT,
+        );
+        if target != scrolled {
+            let x = self.vscroll.offset().x;
+            self.vscroll.set_offset(Point::new(x, px(-target)));
+        }
     }
 
     /// The rows viewport's height, for paging by a screenful.
@@ -1128,9 +1334,38 @@ impl ColumnGrid {
         }
     }
 
-    /// Scroll the columns so `item` is visible after a keyboard move.
-    pub(crate) fn reveal(&self, item: Bounds<Pixels>) {
-        reveal_horizontally(&self.scroll, item);
+    /// Scroll the columns so item `index` (column-major, `rows` to a column of tiles `width` wide)
+    /// is visible after a keyboard move. A tile's column is known from its index alone, so this
+    /// reaches tiles no frame has painted — the rectangle a painted tile leaves behind does not
+    /// (see [`windowed_columns`]).
+    pub(crate) fn reveal_item(&self, index: usize, rows: usize, width: f32) {
+        let rows = rows.max(1);
+        let viewport = self.viewport_width();
+        if viewport <= 0.0 {
+            return;
+        }
+        let scrolled = -f32::from(self.scroll.offset().x);
+        let left = GRID_INSET + (index / rows) as f32 * grid_column_pitch(width);
+        let target = reveal_target(scrolled, viewport, left, width);
+        if target != scrolled {
+            let y = self.scroll.offset().y;
+            self.scroll.set_offset(Point::new(px(-target), y));
+        }
+    }
+
+    /// Which of the grid's columns a [`windowed_columns`] body builds this frame: the columns the
+    /// viewport shows (with [`grid_column_window`]'s margin), by column index. The columns are
+    /// `rows` item rows tall and `width` wide, holding `count` items between them.
+    pub(crate) fn columns_shown(
+        &self,
+        rows: usize,
+        width: f32,
+        count: usize,
+    ) -> std::ops::Range<usize> {
+        let rows = rows.max(1);
+        let scrolled = -f32::from(self.scroll.offset().x);
+        let viewport = self.viewport_width();
+        grid_column_window(scrolled, viewport, width, count.div_ceil(rows))
     }
 
     /// The grid viewport's width, for paging by a screenful of columns.
@@ -1154,6 +1389,12 @@ impl ColumnGrid {
     /// How many item rows fit in one column at the current viewport height.
     pub(crate) fn rows_per_column(&self) -> usize {
         self.rows_per_column_with(GRID_ROW_HEIGHT)
+    }
+
+    /// The tile width the last built frame used (see [`windowed_columns`]); zero before the first
+    /// frame, where callers fall back to the default tile width.
+    pub(crate) fn tile_width(&self) -> f32 {
+        self.tile_width.get()
     }
 
     /// How many item rows of `row_height` fit in one column at the current viewport height.
@@ -1365,7 +1606,10 @@ pub(crate) fn marquee_rect(
 
 #[cfg(test)]
 mod tests {
-    use super::{ColumnGrid, DetailSort, SortKey, approx_text_width};
+    use super::{
+        ColumnGrid, DETAIL_ROW_HEIGHT, DetailSort, SortKey, approx_text_width, detail_row_window,
+        grid_column_pitch, grid_column_window,
+    };
 
     #[test]
     fn text_width_counts_cyrillic_as_narrow_and_cjk_as_wide() {
@@ -1382,6 +1626,55 @@ mod tests {
         assert_eq!(grid.rows_per_column(), 22);
         // A grid that has never been painted anywhere keeps the old fallback.
         assert_eq!(ColumnGrid::default().rows_per_column(), 30);
+    }
+
+    #[test]
+    fn a_row_window_covers_the_viewport_and_clamps_to_the_list() {
+        // 30 rows of 28px: scrolled to the top the frame builds a bit past one viewport.
+        let window = detail_row_window(0.0, 560.0, 30, DETAIL_ROW_HEIGHT);
+        assert_eq!(window, 0..20);
+        // Mid-list, first and last partly visible rows count.
+        let window = detail_row_window(14.0, 560.0, 30, DETAIL_ROW_HEIGHT);
+        assert_eq!(
+            window.start, 0,
+            "row 0 is 14px into view, so it partly shows"
+        );
+        assert_eq!(
+            window.end, 21,
+            "row 20 ends 6px below the viewport, so it counts"
+        );
+        // A viewport past the end (or an over-scrolled offset) stays inside the list.
+        assert_eq!(
+            detail_row_window(1_000.0, 560.0, 30, DETAIL_ROW_HEIGHT),
+            30..30
+        );
+        assert_eq!(detail_row_window(0.0, 560.0, 0, DETAIL_ROW_HEIGHT), 0..0);
+        // The sync list's own row height windows by its arithmetic, not the standard's.
+        assert_eq!(detail_row_window(26.0, 520.0, 100, 26.0).start, 1);
+    }
+
+    #[test]
+    fn a_column_window_covers_the_viewport_with_margin_and_clamps_to_the_grid() {
+        // Tiles 220px wide with the 4px gap: each column claims 224px of the run.
+        let width = 220.0;
+        let pitch = grid_column_pitch(width);
+        assert_eq!(pitch, 224.0);
+        // A 640px viewport shows columns 0-2 (column 2 runs under its right edge) and keeps a
+        // column of margin past that.
+        assert_eq!(grid_column_window(0.0, 640.0, width, 6), 0..4);
+        // Scrolled so column 10 opens at the left edge: margin on both sides, clamped to the grid.
+        assert_eq!(grid_column_window(10.0 * pitch, 640.0, width, 50), 8..14);
+        // A partly visible column at the left edge counts.
+        let window = grid_column_window(220.0, 640.0, width, 12);
+        assert_eq!(window.start, 0, "column 0's last 4px are just in view");
+        // An offset far past the content (or an empty grid) gives an empty window.
+        assert_eq!(
+            grid_column_window(1_000.0 * pitch, 640.0, width, 12),
+            12..12
+        );
+        assert_eq!(grid_column_window(0.0, 640.0, width, 0), 0..0);
+        // A viewport that was never laid out assumes a full-screen grid rather than none.
+        assert_eq!(grid_column_window(0.0, 0.0, width, 3), 0..3);
     }
 
     #[test]

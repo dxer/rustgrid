@@ -371,6 +371,16 @@ struct SettingsFile {
     /// Where the updater checks and downloads from (`"github"` or `"cnb"`).
     #[serde(default)]
     update_source: UpdateSource,
+    /// The `java` executable the JDBC bridge starts. Empty means `RUSTGRID_JAVA`, then
+    /// `JAVA_HOME`, then `java` on `PATH`.
+    #[serde(default)]
+    jdbc_java_path: String,
+    /// The main window's last position, size and maximized state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<WindowGeometry>,
+    /// The two resizable side panes' dragged widths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    panes: Option<PaneWidths>,
     /// Version 11's 运行 keystroke. Read so an upgrade keeps it (folded into `shortcuts`), never
     /// written.
     #[serde(default, skip_serializing)]
@@ -378,6 +388,29 @@ struct SettingsFile {
     /// Version 11's 运行已选 keystroke; see `run_shortcut`.
     #[serde(default, skip_serializing)]
     run_selected_shortcut: Option<String>,
+}
+
+/// The main window's last position and size, in logical pixels.
+///
+/// Restoring it means a restart returns to the window the user arranged, instead of the fixed
+/// default size in the middle of the primary display. The rectangle is always the *windowed* one:
+/// a maximized window is remembered by the rectangle it restores to, with `maximized` beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+/// The dragged widths of the main window's two resizable side panes, in logical pixels. The
+/// content pane between them takes the rest of the window, so only these two are remembered.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PaneWidths {
+    pub sidebar: f32,
+    pub info: f32,
 }
 
 /// The default SQL editor font size, in px (VS Code's default `editor.fontSize`).
@@ -519,6 +552,13 @@ pub struct AppSettings {
     /// Where the updater checks for and downloads a new release: GitHub (canonical) or CNB (the
     /// mirror for networks that cannot reach GitHub reliably).
     pub update_source: UpdateSource,
+    /// The `java` executable the JDBC bridge starts; empty means `RUSTGRID_JAVA`, then
+    /// `JAVA_HOME`, then `java` on `PATH`.
+    pub jdbc_java_path: String,
+    /// The main window's last position, size and maximized state; `None` until it is known.
+    pub window: Option<WindowGeometry>,
+    /// The two side panes' dragged widths; `None` until the user drags a divider.
+    pub panes: Option<PaneWidths>,
 }
 
 impl Default for AppSettings {
@@ -556,6 +596,9 @@ impl Default for AppSettings {
             max_statements_per_run: DEFAULT_MAX_STATEMENTS,
             stop_on_error: false,
             update_source: UpdateSource::default(),
+            jdbc_java_path: String::new(),
+            window: None,
+            panes: None,
         }
     }
 }
@@ -1007,6 +1050,9 @@ impl ConfigStore {
             max_statements_per_run: file.max_statements_per_run,
             stop_on_error: file.stop_on_error,
             update_source: file.update_source,
+            jdbc_java_path: file.jdbc_java_path,
+            window: file.window,
+            panes: file.panes,
         })
     }
 
@@ -1046,6 +1092,9 @@ impl ConfigStore {
             max_statements_per_run: settings.max_statements_per_run,
             stop_on_error: settings.stop_on_error,
             update_source: settings.update_source,
+            jdbc_java_path: settings.jdbc_java_path.clone(),
+            window: settings.window,
+            panes: settings.panes,
             run_shortcut: None,
             run_selected_shortcut: None,
         };
@@ -1518,6 +1567,54 @@ mod tests {
             serde_json::from_str(r#"{ "version": 16, "single_click_open": true }"#)
                 .expect("parse v16");
         assert!(chosen.single_click_open);
+    }
+
+    #[test]
+    fn window_geometry_round_trips_and_is_absent_until_known() {
+        // A settings file written before the window was remembered has no `window`, and the
+        // field stays out of the file until there is one to write.
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 19 }"#).expect("parse v19");
+        assert!(older.window.is_none());
+        assert!(older.panes.is_none());
+        let json = serde_json::to_string(&older).expect("serialize");
+        assert!(!json.contains("window"));
+        assert!(!json.contains("panes"));
+
+        let geometry = WindowGeometry {
+            x: -12,
+            y: 48,
+            width: 1280,
+            height: 800,
+            maximized: true,
+        };
+        let saved: SettingsFile =
+            serde_json::from_str(r#"{ "version": 19, "window": { "x": -12, "y": 48, "width": 1280, "height": 800, "maximized": true } }"#)
+                .expect("parse with window");
+        assert_eq!(saved.window, Some(geometry));
+
+        // `maximized` arrived with the field, but a hand-trimmed entry still loads.
+        let unmaximized: SettingsFile = serde_json::from_str(
+            r#"{ "version": 19, "window": { "x": 0, "y": 0, "width": 900, "height": 600 } }"#,
+        )
+        .expect("parse without maximized");
+        assert_eq!(
+            unmaximized.window.map(|window| window.maximized),
+            Some(false)
+        );
+
+        // The side panes' dragged widths round-trip the same way, and stay out of the file
+        // until a divider has been dragged.
+        let with_panes: SettingsFile = serde_json::from_str(
+            r#"{ "version": 19, "panes": { "sidebar": 320.5, "info": 280.0 } }"#,
+        )
+        .expect("parse with panes");
+        assert_eq!(
+            with_panes.panes,
+            Some(PaneWidths {
+                sidebar: 320.5,
+                info: 280.0,
+            })
+        );
     }
 
     #[test]

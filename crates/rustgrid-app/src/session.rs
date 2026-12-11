@@ -574,6 +574,8 @@ pub struct BatchResult {
     pub error: Option<String>,
     pub grid_id: Option<u64>,
     pub has_result_set: bool,
+    /// The driver stopped early; the row count is only the beginning.
+    pub truncated: bool,
     pub row_count: usize,
     pub rows_affected: u64,
 }
@@ -799,6 +801,8 @@ pub struct QueryResultSummary {
     /// The statement's error, when it failed (then there is no result set).
     pub error: Option<String>,
     pub has_result_set: bool,
+    /// The driver stopped early; the row count is only the beginning.
+    pub truncated: bool,
     pub row_count: usize,
     pub rows_affected: u64,
 }
@@ -1234,6 +1238,7 @@ pub(crate) fn display_table_path(dialect: DriverDialect, database: &str, table: 
     match dialect {
         DriverDialect::Mysql
         | DriverDialect::ClickHouse
+        | DriverDialect::Hive
         | DriverDialect::SqlServer
         | DriverDialect::Generic => {
             if database.is_empty() {
@@ -1253,7 +1258,7 @@ fn display_table_reference(dialect: DriverDialect, database: &str, table: &str) 
     match dialect {
         // MySQL and ClickHouse address a table as `database`.`table`; their table part is one
         // identifier and is never split on a dot.
-        DriverDialect::Mysql | DriverDialect::ClickHouse => {
+        DriverDialect::Mysql | DriverDialect::ClickHouse | DriverDialect::Hive => {
             if database.is_empty() {
                 dialect.quote_identifier(table)
             } else {
@@ -1687,6 +1692,7 @@ mod tests {
             error: None,
             grid_id: Some(7),
             has_result_set: true,
+            truncated: false,
             row_count: 1,
             rows_affected: 0,
         });

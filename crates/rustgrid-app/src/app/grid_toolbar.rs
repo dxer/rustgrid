@@ -600,7 +600,15 @@ impl GridView {
                 .into_any_element()
         } else {
             let draft = self.state.filter_draft.clone();
-            self.render_filter_children(&draft, &mut Vec::new(), false, cx)
+            // One options list per frame, shared by every field combo of every condition row
+            // (each row used to clone all the column names for itself).
+            let field_options: Vec<ComboOption> = self
+                .state
+                .columns
+                .iter()
+                .map(|column| ComboOption::plain(column.name.clone()))
+                .collect();
+            self.render_filter_children(&draft, &mut Vec::new(), false, &field_options, cx)
         };
 
         // The condition block fills the pane by default (responsive) and freezes to a dragged width
@@ -723,6 +731,7 @@ impl GridView {
         nodes: &[FilterNode],
         prefix: &mut Vec<usize>,
         in_group: bool,
+        field_options: &[ComboOption],
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let mut column = div().flex().flex_col().gap_1().w_full();
@@ -747,11 +756,21 @@ impl GridView {
                     } else {
                         FilterRail::None
                     };
-                    column = column.child(self.render_filter_condition_row(prefix, node, rail, cx));
+                    column = column.child(self.render_filter_condition_row(
+                        prefix,
+                        node,
+                        rail,
+                        field_options,
+                        cx,
+                    ));
                 }
                 FilterNode::Group(group) => {
-                    column =
-                        column.child(self.render_filter_group_box(prefix, &group.children, cx));
+                    column = column.child(self.render_filter_group_box(
+                        prefix,
+                        &group.children,
+                        field_options,
+                        cx,
+                    ));
                     let next = nodes.get(index + 1).map(|next| {
                         let mut next_path = prefix.clone();
                         if let Some(last) = next_path.last_mut() {
@@ -895,12 +914,14 @@ impl GridView {
     }
 
     /// One condition row: `[rail] field op value ... [−][+]`, where the rail holds the `并且/或者`
-    /// toggle joining this row to the previous one inside a group.
+    /// toggle joining this row to the previous one inside a group. `field_options` is the panel's
+    /// shared per-frame list (see `render_filter_panel`).
     fn render_filter_condition_row(
         &mut self,
         path: &[usize],
         node: &FilterNode,
         rail: FilterRail,
+        field_options: &[ComboOption],
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let theme = self.theme;
@@ -910,16 +931,10 @@ impl GridView {
             return div().into_any_element();
         };
 
-        let field_options: Vec<ComboOption> = self
-            .state
-            .columns
-            .iter()
-            .map(|column| ComboOption::plain(column.name.clone()))
-            .collect();
         let field_selected = condition.column.clone();
         let field = self.filter_field_combo(&path, cx);
         field.update(cx, |combo, cx| {
-            combo.set_options(field_options, cx);
+            combo.set_options(field_options.to_vec(), cx);
             combo.set_selected(field_selected, cx);
         });
 
@@ -1019,12 +1034,14 @@ impl GridView {
         &mut self,
         path: &[usize],
         children: &[FilterNode],
+        field_options: &[ComboOption],
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let theme = self.theme;
         let path: Vec<usize> = path.to_vec();
         let key = filter_path_key(&path);
-        let body = self.render_filter_children(children, &mut path.clone(), true, cx);
+        let body =
+            self.render_filter_children(children, &mut path.clone(), true, field_options, cx);
 
         div()
             .id(SharedString::from(format!("filter-group-{key}")))

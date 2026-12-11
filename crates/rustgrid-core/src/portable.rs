@@ -228,7 +228,9 @@ fn map_column(column: &ColumnDef, source: DriverDialect, target: DriverDialect) 
                     column.primary_key && mapped.data_type.eq_ignore_ascii_case("integer");
             }
             // ClickHouse has no identity columns (its defaults/mutations are not auto-increment).
-            DriverDialect::ClickHouse => {}
+            // ClickHouse has no identity columns (its defaults/mutations are not auto-increment).
+            // Hive has no identity/auto-increment column at all either.
+            DriverDialect::ClickHouse | DriverDialect::Hive => {}
             DriverDialect::Generic => {}
         }
     }
@@ -313,6 +315,7 @@ fn map_default(column: &ColumnDef, target: DriverDialect) -> String {
                     "now()".to_string()
                 }
             }
+            DriverDialect::Hive => value.to_string(),
             DriverDialect::Generic => value.to_string(),
         };
     }
@@ -337,7 +340,58 @@ fn render(logical: &LogicalType, target: DriverDialect, column: &mut ColumnDef) 
         DriverDialect::Oracle => render_oracle(logical, column),
         DriverDialect::ClickHouse => render_clickhouse(logical, column),
         DriverDialect::Sqlite => render_sqlite(logical, column),
+        DriverDialect::Hive => render_hive(logical, column),
         DriverDialect::Generic => render_postgres(logical, column),
+    }
+}
+
+/// Hive's type names are its own: there is no `text`, `numeric` or `bytea`, unbounded strings are
+/// `string`, and `varchar` caps at 65535. `timestamp` carries no time zone, and Hive has no `time`
+/// or `uuid` type, so those become `string`.
+fn render_hive(logical: &LogicalType, column: &mut ColumnDef) {
+    match logical {
+        LogicalType::Bool => column.data_type = "boolean".to_string(),
+        LogicalType::Int(bits) => {
+            column.data_type = match bits {
+                0..=8 => "tinyint",
+                9..=16 => "smallint",
+                17..=32 => "int",
+                _ => "bigint",
+            }
+            .to_string();
+        }
+        LogicalType::UInt(bits) => {
+            if *bits >= 64 {
+                column.data_type = "decimal".to_string();
+                column.length = "20".to_string();
+                column.decimals = "0".to_string();
+            } else {
+                render_hive(&LogicalType::Int(*bits), column);
+            }
+        }
+        LogicalType::Decimal { precision, scale } => {
+            column.data_type = "decimal".to_string();
+            column.length = (*precision).clamp(1, 38).to_string();
+            column.decimals = (*scale).min(*precision).to_string();
+        }
+        LogicalType::Float(double) => {
+            column.data_type = if *double { "double" } else { "float" }.to_string();
+        }
+        LogicalType::Text(length) => match length {
+            Some(length) if *length <= 65_535 => {
+                column.data_type = "varchar".to_string();
+                column.length = (*length).max(1).to_string();
+            }
+            _ => column.data_type = "string".to_string(),
+        },
+        LogicalType::Binary(_) => column.data_type = "binary".to_string(),
+        LogicalType::Date => column.data_type = "date".to_string(),
+        LogicalType::Time => column.data_type = "string".to_string(),
+        LogicalType::DateTime { .. } => column.data_type = "timestamp".to_string(),
+        LogicalType::Uuid | LogicalType::Json | LogicalType::Xml => {
+            column.data_type = "string".to_string();
+        }
+        LogicalType::Other(_) => column.data_type = "string".to_string(),
     }
 }
 

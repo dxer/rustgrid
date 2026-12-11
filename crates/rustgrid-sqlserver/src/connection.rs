@@ -723,6 +723,7 @@ impl Connection for SqlServerConnection {
             rows: Vec::new(),
             rows_affected,
             has_result_set: false,
+            truncated: false,
             last_insert_id: None,
         }))
     }
@@ -2111,6 +2112,7 @@ fn empty_result(statement: String) -> QueryResult {
         rows: Vec::new(),
         rows_affected: 0,
         has_result_set: false,
+        truncated: false,
         last_insert_id: None,
     }
 }
@@ -2177,6 +2179,7 @@ pub(crate) async fn run_statement(
             rows,
             rows_affected: 0,
             has_result_set,
+            truncated: false,
             last_insert_id: None,
         })
     } else if is_dml(sql) || !params.is_empty() {
@@ -2190,6 +2193,7 @@ pub(crate) async fn run_statement(
             rows: Vec::new(),
             rows_affected: result.total(),
             has_result_set: false,
+            truncated: false,
             last_insert_id: None,
         })
     } else {
@@ -2231,6 +2235,7 @@ pub(crate) async fn run_statement(
             rows,
             rows_affected: 0,
             has_result_set,
+            truncated: false,
             last_insert_id: None,
         })
     }
@@ -2267,6 +2272,7 @@ async fn run_batch_sets(client: &mut SqlClient, sql: &str) -> Result<Vec<QueryRe
                     rows: Vec::new(),
                     rows_affected: 0,
                     has_result_set: true,
+                    truncated: false,
                     last_insert_id: None,
                 });
             }

@@ -102,6 +102,7 @@ impl OracleConnection {
                 rows: Vec::new(),
                 rows_affected: 0,
                 has_result_set: false,
+                truncated: false,
                 last_insert_id: None,
             }))
         })
@@ -157,6 +158,7 @@ fn run_statements(
                 rows: Vec::new(),
                 rows_affected: executed.rows_affected(),
                 has_result_set: false,
+                truncated: false,
                 last_insert_id: None,
             }
         };
@@ -194,6 +196,7 @@ fn run_query(connection: &OracleRawConnection, sql: &str, statement: &str) -> Re
         rows,
         rows_affected: 0,
         has_result_set: true,
+        truncated: false,
         last_insert_id: None,
     })
 }

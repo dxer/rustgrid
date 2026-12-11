@@ -22,13 +22,92 @@ mod win_resize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    AppContext, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+};
 use gpui_kit::component::TitleBar;
+use rustgrid_config::WindowGeometry;
 use rustgrid_core::{BuiltinDriverSource, DriverRegistry};
 
 use crate::app::AppView;
 use crate::assets::Assets;
 use crate::runtime::Runtime;
+
+/// The default size of the main window when there is nothing to restore. Wide enough for the
+/// Tables 详细列表 (seven columns) without horizontal scrolling on a 1080p display.
+const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
+const DEFAULT_WINDOW_HEIGHT: f32 = 800.0;
+
+/// The rectangle the main window opens with: the one it was last closed at, when that still
+/// lands on a connected display, otherwise the default centred on the primary one.
+fn initial_window_bounds(
+    geometry: Option<rustgrid_config::WindowGeometry>,
+    cx: &mut gpui::App,
+) -> WindowBounds {
+    let displays: Vec<_> = cx
+        .displays()
+        .iter()
+        .map(|display| display.visible_bounds())
+        .collect();
+    match restored_bounds(geometry, &displays) {
+        Some((bounds, true)) => WindowBounds::Maximized(bounds),
+        Some((bounds, false)) => WindowBounds::Windowed(bounds),
+        // `centered` already keeps the window inside the primary display's visible area.
+        None => WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+            cx,
+        )),
+    }
+}
+
+/// Where a remembered window reopens, and whether it was maximized. `None` when there is nothing
+/// usable to restore, so the default takes over.
+///
+/// A monitor can be unplugged between runs, which would otherwise leave the window off-screen and
+/// unreachable, so a rectangle whose centre lands on no display is discarded.
+fn restored_bounds(
+    geometry: Option<WindowGeometry>,
+    displays: &[Bounds<Pixels>],
+) -> Option<(Bounds<Pixels>, bool)> {
+    // Smaller than this is a stale or hand-edited value, not a window somebody worked in.
+    let geometry = geometry.filter(|geometry| geometry.width >= 400 && geometry.height >= 300)?;
+    let bounds = Bounds::new(
+        point(px(geometry.x as f32), px(geometry.y as f32)),
+        size(px(geometry.width as f32), px(geometry.height as f32)),
+    );
+    let bounds = fit_to_display(bounds, displays)?;
+    Some((bounds, geometry.maximized))
+}
+
+/// The rectangle as it may open on the display its centre is over, or `None` when no display has
+/// it. A window saved on a display that is gone — or is now the smaller one, after undocking —
+/// would open larger than the screen with its bottom and right edges out of reach, so it is
+/// shrunk to the display and moved fully onto it. One that fits is left exactly where it was put.
+fn fit_to_display(bounds: Bounds<Pixels>, displays: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
+    let centre = bounds.center();
+    let display = displays.iter().find(|display| display.contains(&centre))?;
+    if bounds.size.width <= display.size.width && bounds.size.height <= display.size.height {
+        return Some(bounds);
+    }
+    let size = size(
+        bounds.size.width.min(display.size.width),
+        bounds.size.height.min(display.size.height),
+    );
+    Some(Bounds::new(
+        point(
+            bounds
+                .origin
+                .x
+                .clamp(display.origin.x, display.right() - size.width),
+            bounds
+                .origin
+                .y
+                .clamp(display.origin.y, display.bottom() - size.height),
+        ),
+        size,
+    ))
+}
 
 fn main() {
     // Dropping a SQLite database onto RustGrid.exe launches the executable with the file as its
@@ -91,7 +170,7 @@ fn main() {
         gpui_kit::base::TooltipDefaults::new()
             .with_show_delay(Duration::from_millis(400))
             .install(cx);
-        let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        let bounds = initial_window_bounds(settings.window, cx);
         let registry = registry.clone();
         let config = config.clone();
         let runtime = runtime.clone();
@@ -101,7 +180,7 @@ fn main() {
         // sheets, notifications and tooltips automatically.
         gpui_kit::open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(bounds),
                 titlebar: Some(TitlebarOptions {
                     title: Some(t!("app.title").to_string().into()),
                     ..TitleBar::title_bar_options()
@@ -131,10 +210,13 @@ fn main() {
                 // The kit title bar's close button posts `WM_CLOSE` (and macOS' native close goes
                 // through the same hook), so the unsaved-work confirmation has to live here rather
                 // than on a custom button. It covers Alt+F4 as well.
-                window.on_window_should_close(cx, move |_window, cx| {
+                window.on_window_should_close(cx, move |window, cx| {
                     let mut allow = true;
                     let _ = weak.update(cx, |app, cx| {
                         allow = app.should_close_main_window(cx);
+                        if allow {
+                            app.remember_window(window);
+                        }
                     });
                     allow
                 });
@@ -251,13 +333,102 @@ fn builtin_registry() -> DriverRegistry {
     #[cfg(feature = "driver-odbc")]
     let drivers = drivers.with(Arc::new(rustgrid_odbc::OdbcDriver::new()));
     registry.register_source(&drivers);
+    // JDBC engines come from descriptors (see `rustgrid-jdbc`), so the connection window offers
+    // one entry per engine without any of them living in this crate.
+    #[cfg(feature = "jdbc")]
+    registry.register_source(&rustgrid_jdbc::JdbcDriverSource::load());
     registry
 }
 
 #[cfg(test)]
 mod tests {
-    use super::builtin_registry;
+    use super::{builtin_registry, restored_bounds};
+    use gpui::{Bounds, point, px, size};
+    use rustgrid_config::WindowGeometry;
     use rustgrid_core::{AdvancedFields, ConnectionFieldKind, ConnectionHomePage, ConnectionPage};
+
+    /// A display or window rectangle, in logical pixels.
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<gpui::Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    fn geometry(x: i32, y: i32, width: u32, height: u32, maximized: bool) -> WindowGeometry {
+        WindowGeometry {
+            x,
+            y,
+            width,
+            height,
+            maximized,
+        }
+    }
+
+    /// The main window reopens where it was closed, on whichever display that is, maximized when
+    /// it was.
+    #[test]
+    fn a_remembered_window_reopens_where_it_was_closed() {
+        let displays = [
+            rect(-1920.0, 0.0, 1920.0, 1040.0),
+            rect(0.0, 0.0, 1920.0, 1040.0),
+            rect(1920.0, 0.0, 2560.0, 1400.0),
+        ];
+        let (bounds, maximized) =
+            restored_bounds(Some(geometry(120, 80, 1280, 800, false)), &displays)
+                .expect("restored");
+        assert_eq!(bounds, rect(120.0, 80.0, 1280.0, 800.0));
+        assert!(!maximized);
+
+        // Closed on the display to the left, whose coordinates are negative.
+        let (bounds, _) = restored_bounds(Some(geometry(-1500, 100, 1280, 800, false)), &displays)
+            .expect("restored");
+        assert_eq!(bounds, rect(-1500.0, 100.0, 1280.0, 800.0));
+
+        // Closed while maximized: the rectangle is the one it restores to.
+        let (bounds, maximized) =
+            restored_bounds(Some(geometry(2500, 100, 1000, 700, true)), &displays)
+                .expect("restored");
+        assert_eq!(bounds, rect(2500.0, 100.0, 1000.0, 700.0));
+        assert!(maximized);
+    }
+
+    /// A window remembered on a display that is no longer connected must not reopen where nobody
+    /// can reach it: there is nothing to restore, and the default takes over.
+    #[test]
+    fn a_window_on_a_missing_display_is_not_restored() {
+        let displays = [rect(0.0, 0.0, 1920.0, 1040.0)];
+        assert_eq!(
+            restored_bounds(Some(geometry(2500, 100, 1000, 700, false)), &displays),
+            None
+        );
+        assert_eq!(restored_bounds(None, &displays), None);
+        // Smaller than any window the app can be worked in: a stale or hand-edited value.
+        assert_eq!(
+            restored_bounds(Some(geometry(10, 10, 320, 200, false)), &displays),
+            None
+        );
+    }
+
+    /// Undocking can leave a display smaller than the one the window was saved on. The window is
+    /// shrunk to the screen that is there and brought fully onto it; one that fits is left exactly
+    /// where it was put, even hanging over an edge.
+    #[test]
+    fn a_window_larger_than_its_display_is_shrunk_onto_it() {
+        let displays = [rect(0.0, 0.0, 1920.0, 1040.0)];
+        let (bounds, _) = restored_bounds(Some(geometry(100, 100, 2500, 1400, false)), &displays)
+            .expect("restored");
+        assert_eq!(bounds, rect(0.0, 0.0, 1920.0, 1040.0));
+
+        // Only the height is gone: the width and its offset survive, and so does the maximized
+        // state.
+        let (bounds, maximized) =
+            restored_bounds(Some(geometry(300, 100, 1000, 1400, true)), &displays)
+                .expect("restored");
+        assert_eq!(bounds, rect(300.0, 0.0, 1000.0, 1040.0));
+        assert!(maximized);
+
+        let (bounds, _) = restored_bounds(Some(geometry(-200, 300, 1000, 700, false)), &displays)
+            .expect("restored");
+        assert_eq!(bounds, rect(-200.0, 300.0, 1000.0, 700.0));
+    }
 
     /// Every built-in driver's connection-form spec must be internally consistent: each declared
     /// option sits on a page the engine actually shows, keys are unique, and every `visible_when`

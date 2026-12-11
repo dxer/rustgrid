@@ -15,6 +15,7 @@ pub(crate) fn reply_result(statement: &str, value: &Value) -> QueryResult {
         rows: Vec::new(),
         rows_affected: 0,
         has_result_set: true,
+        truncated: false,
         last_insert_id: None,
     };
 

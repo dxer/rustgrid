@@ -10,6 +10,41 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.22] - 2026-12-09
+
+### Added
+
+- Window: the main window's position, size and maximized state are remembered, so a restart
+  returns to the window you left; the default size grew from 1100×720 to 1280×800 so the seven
+  columns of the table list fit.
+- Connections: an empty connection tree now offers a New Connection button that opens the engine
+  list directly.
+- Connections: Hive, Spark SQL, Trino and Impala connect through JDBC, described by TOML files
+  rather than code — one driver per engine, so each appears as its own entry in the connection
+  window. A descriptor carries the URL template, driver class, jars, paging syntax and capability
+  set, and a file dropped into the `drivers` folder under the config directory adds an engine
+  without a rebuild.
+- Connections: the JDBC bridge runs in a child JVM started on demand and shared by every JDBC
+  connection, so an idle app pays nothing and the last connection closing shuts it down.
+- Options: Data → JDBC → Java executable picks the runtime the bridge starts, with Browse;
+  an empty field falls back to `RUSTGRID_JAVA`, `JAVA_HOME` and `PATH`.
+- Connections: Advanced gains Driver jars and Driver properties per connection, so a second cluster
+  can use another driver version, or Kerberos, without a second descriptor.
+- Export: Text File gains a Delimiter choice (Tab, comma, semicolon, pipe), and a tab-separated
+  export is named `.tsv` so spreadsheets and `pandas` open it directly.
+- Export: a CSV starts with a UTF-8 BOM by default, which is what makes Excel read Chinese text as
+  UTF-8; the new Excel compatible (UTF-8 BOM) checkbox turns it off for tools that dislike it.
+
+### Fixed
+
+- Export: a relative jar path in a descriptor resolves against the descriptor's folder, as the
+  documentation already said it would.
+- Tables: drawing a row and comparing two rows for the sort both rescanned the whole table-status
+  list, which is O(n²) in the number of tables. Statuses are indexed by name now, so each lookup
+  is constant time.
+- Query: a JDBC result that hit the bridge's 20 000-row cap now says so in the status line instead
+  of presenting the partial answer as complete.
+
 ## [0.1.21] - 2026-12-02
 
 ### Fixed

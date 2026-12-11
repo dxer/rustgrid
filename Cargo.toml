@@ -15,6 +15,7 @@ members = [
     "crates/rustgrid-mongodb",
     "crates/rustgrid-tunnel",
     "crates/rustgrid-odbc",
+    "crates/rustgrid-jdbc",
     "crates/rustgrid-config",
     "crates/rustgrid-app",
     "tools/rgbench",
@@ -23,7 +24,7 @@ members = [
 exclude = ["vendor/sqlx-mysql", "vendor/libsqlite3-sys"]
 
 [workspace.package]
-version = "0.1.21"
+version = "0.1.22"
 edition = "2024"
 rust-version = "1.94"
 license = "Apache-2.0"
@@ -43,6 +44,7 @@ rustgrid-oracle = { path = "crates/rustgrid-oracle" }
 rustgrid-clickhouse = { path = "crates/rustgrid-clickhouse" }
 rustgrid-tunnel = { path = "crates/rustgrid-tunnel" }
 rustgrid-odbc = { path = "crates/rustgrid-odbc" }
+rustgrid-jdbc = { path = "crates/rustgrid-jdbc" }
 rustgrid-redis = { path = "crates/rustgrid-redis" }
 rustgrid-mongodb = { path = "crates/rustgrid-mongodb" }
 rustgrid-config = { path = "crates/rustgrid-config" }
@@ -77,6 +79,9 @@ mongodb = { version = "3.10", default-features = false, features = [
     "compat-3-3-0",
 ] }
 libloading = "0.8"
+# JDBC engine descriptors (one TOML per database). Already in the lock file through other crates,
+# so the descriptor layer adds no new dependency.
+toml = "0.8"
 bb8 = { version = "0.9", default-features = false }
 tokio-util = { version = "0.7", features = ["compat"] }
 uuid = { version = "1", default-features = false }
@@ -192,6 +197,19 @@ libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
 # `target/` size, and delete `target/debug/incremental` whenever it gets large (it is a cache only,
 # Cargo recreates it): both are pure build cache, never shipped.
 debug = "line-tables-only"
+# A debug build still has to paint at 60 fps. At opt-level 0 the UI toolkit (gpui, taffy, the text
+# stack) is 10-30x slower per frame, which makes the app feel broken and hides real performance
+# problems: on a 1200-table database one wheel notch cost 110 ms of CPU against 0 ms here, and
+# selecting a table cost 0.8 s against 0.03 s. `1` keeps workspace crates cheap to rebuild (the UI
+# code is a hot path too, so it is not left at 0).
+opt-level = 1
+
+[profile.dev.package."*"]
+# Dependencies only, for the reason above: nothing debugs through taffy or the text shaper, and
+# that is where the frame time goes. `debug = false` also drops their DWARF (the bulk of
+# `target/`); workspace crates keep line tables, so a panic still prints the app's own frames.
+opt-level = 2
+debug = false
 
 [profile.harness]
 # Used by tools/rgbench: optimized like a release build, but without LTO so the harness rebuilds fast.
